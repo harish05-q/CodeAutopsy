@@ -1,7 +1,7 @@
 from datetime import datetime
 import json
 from typing import List, Optional
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Text, Index
 from sqlalchemy.orm import relationship
 from backend.app.infrastructure.db import Base
 
@@ -20,10 +20,15 @@ class Repository(Base):
 
 class AnalysisRun(Base):
     __tablename__ = "analysis_runs"
+    __table_args__ = (Index("uq_analysis_idempotency", "idempotency_key", unique=True),)
 
     id = Column(String(30), primary_key=True, index=True) # ULID
     repository_id = Column(String(30), ForeignKey("repositories.id"), nullable=False)
     commit_sha = Column(String(64), nullable=True)
+    requested_ref = Column(String(255), nullable=True)
+    idempotency_key = Column(String(128), nullable=True)
+    lease_owner = Column(String(36), nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
     status = Column(String(32), default="queued") # queued, analyzing, completed, failed
     stage = Column(String(32), default="clone") # clone, ast, graph, embed, report, complete
     progress = Column(Integer, default=0) # 0 to 100
@@ -78,17 +83,16 @@ class Finding(Base):
 
     run = relationship("AnalysisRun", back_populates="findings")
 
-# Graph nodes and edges are stored in artifacts (dependency_graph.json/call_graph.json)
-# to keep database queries lightweight. The Artifact model tracks metadata for these files.
-
 class Artifact(Base):
     __tablename__ = "artifacts"
+    __table_args__ = (Index("uq_artifacts_run_kind", "run_id", "kind", unique=True),)
 
     id = Column(String(30), primary_key=True, index=True) # ULID
     run_id = Column(String(30), ForeignKey("analysis_runs.id"), nullable=False)
     kind = Column(String(64), nullable=False) # manifest, ast, dependency_graph, call_graph, overview, architecture, onboarding, risks
     relative_path = Column(String(512), nullable=False)
     content_type = Column(String(128), nullable=False)
+    payload = Column(Text, nullable=True)  # Legacy metadata rows do not have a durable payload.
     schema_version = Column(Integer, default=1)
     checksum = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

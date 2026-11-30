@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel
 from tree_sitter_languages import get_parser
+from backend.app.domain.utils import AnalysisLimitError
 
 class ImportData(BaseModel):
     module: str
@@ -36,7 +37,10 @@ class ModuleData(BaseModel):
     functions: List[FunctionData]
 
 class AstAgent:
-    def __init__(self):
+    def __init__(self, max_file_bytes=256 * 1024, max_total_bytes=2 * 1024 * 1024, max_symbols=5000):
+        self.max_file_bytes = max_file_bytes
+        self.max_total_bytes = max_total_bytes
+        self.max_symbols = max_symbols
         # Obtain python parser
         self.parser = get_parser("python")
 
@@ -254,7 +258,9 @@ class AstAgent:
     def parse_file(self, file_path: Path, relative_path: str) -> ModuleData:
         """Parse a single python file and extract module-level AST structure."""
         with open(file_path, "rb") as f:
-            source = f.read()
+            source = f.read(self.max_file_bytes + 1)
+        if len(source) > self.max_file_bytes:
+            raise AnalysisLimitError("python_file_limit", "A Python source file exceeds the per-file size limit.")
 
         tree = self.parser.parse(source)
         root_node = tree.root_node
@@ -278,12 +284,24 @@ class AstAgent:
         Parses all Python files and compiles AST data.
         Returns a dict containing 'modules' mapping and list of 'symbols'.
         """
+        total_bytes = 0
+        for rel_path in python_files:
+            file_path = checkout_path / rel_path
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            size = file_path.stat().st_size
+            if size > self.max_file_bytes:
+                raise AnalysisLimitError("python_file_limit", "A Python source file exceeds the per-file size limit.")
+            total_bytes += size
+            if total_bytes > self.max_total_bytes:
+                raise AnalysisLimitError("python_total_limit", "Python source exceeds the total size limit.")
+
         modules = {}
         symbols = []
 
         for rel_path in python_files:
             full_path = checkout_path / rel_path
-            if full_path.exists() and full_path.is_file():
+            if full_path.is_file() and not full_path.is_symlink():
                 try:
                     module_data = self.parse_file(full_path, rel_path)
                     modules[rel_path] = module_data.model_dump()
@@ -325,6 +343,10 @@ class AstAgent:
                             "decorators": f.decorators,
                             "complexity": f.complexity
                         })
+                    if len(symbols) > self.max_symbols:
+                        raise AnalysisLimitError("ast_symbol_limit", "The repository exceeds the AST symbol limit.")
+                except AnalysisLimitError:
+                    raise
                 except Exception as e:
                     # Log exception or record error but don't crash the whole run
                     print(f"Error parsing file {rel_path}: {e}")

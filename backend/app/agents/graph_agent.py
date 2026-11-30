@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Tuple
 import networkx as nx
 import re
 from pydantic import BaseModel
+from backend.app.domain.utils import AnalysisLimitError
 
 class GraphNodeDto(BaseModel):
     id: str
@@ -24,7 +25,10 @@ class GraphDataDto(BaseModel):
     edges: List[GraphEdgeDto]
 
 class GraphAgent:
-    def __init__(self):
+    def __init__(self, max_nodes=600, max_edges=4000, spring_layout_limit=200):
+        self.max_nodes = max_nodes
+        self.max_edges = max_edges
+        self.spring_layout_limit = min(spring_layout_limit, 499)
         # Color palette: warm paper theme
         # Ember: #e85d3f, Mint: #8bd3bd, Acid: #d9ee68, Peach: #f4b183, Sand: #e6c5a8
         self.colors = ["#f4b183", "#d9ee68", "#8bd3bd", "#e6c5a8", "#e85d3f"]
@@ -37,6 +41,11 @@ class GraphAgent:
         if not G.nodes:
             return {}
         
+        if len(G) > self.spring_layout_limit:
+            columns = math.ceil(math.sqrt(len(G)))
+            return {node: (float(i % columns * 180), float(i // columns * 100))
+                    for i, node in enumerate(G)}
+
         # Calculate spring layout
         pos = nx.spring_layout(G, k=1.5 / math.sqrt(len(G.nodes)) if len(G.nodes) > 0 else 1.0, seed=42)
         
@@ -47,6 +56,18 @@ class GraphAgent:
             y = float(coords[1] * 220 + 260)
             scaled_pos[node_id] = (x, y)
         return scaled_pos
+
+    def _add_node(self, graph, node, **data):
+        if node not in graph and len(graph) >= self.max_nodes:
+            raise AnalysisLimitError("graph_node_limit", "A graph exceeds the node limit.")
+        graph.add_node(node, **data)
+
+    def _add_edge(self, graph, source, target):
+        if graph.has_edge(source, target):
+            return
+        if graph.number_of_edges() >= self.max_edges:
+            raise AnalysisLimitError("graph_edge_limit", "A graph exceeds the edge limit.")
+        graph.add_edge(source, target)
 
     def _resolve_import_to_module(self, import_module: str, current_file: str, all_files: List[str]) -> str:
         """
@@ -100,21 +121,21 @@ class GraphAgent:
             if file_path.endswith("__init__.py"):
                 kind = "package"
             
-            G.add_node(file_path, label=file_path, kind=kind, color=self._get_color(idx))
+            self._add_node(G, file_path, label=file_path, kind=kind, color=self._get_color(idx))
 
         # Add edges from imports
         for file_path, module_info in ast_data.get("modules", {}).items():
             for imp in module_info.get("imports", []):
                 target_module = imp.get("module")
                 resolved = self._resolve_import_to_module(target_module, file_path, python_files)
-                if resolved and resolved != file_path:
-                    G.add_edge(file_path, resolved)
+                if resolved in G and file_path in G and resolved != file_path:
+                    self._add_edge(G, file_path, resolved)
                 
                 # Also check direct names (for from-imports or alias imports)
                 for name in imp.get("names", []):
                     resolved_name = self._resolve_import_to_module(name, file_path, python_files)
-                    if resolved_name and resolved_name != file_path:
-                        G.add_edge(file_path, resolved_name)
+                    if resolved_name in G and file_path in G and resolved_name != file_path:
+                        self._add_edge(G, file_path, resolved_name)
 
         # Layout
         positions = self._layout_nodes_networkx(G)
@@ -163,50 +184,33 @@ class GraphAgent:
         name_to_qnames: Dict[str, List[str]] = {}
         qname_to_info: Dict[str, Dict[str, Any]] = {}
         
-        # We also want to map class names to their methods
-        class_to_methods: Dict[str, List[str]] = {}
-
         for symbol in ast_data.get("symbols", []):
-            kind = symbol["kind"]
+            if symbol["kind"] not in ("function", "method"):
+                continue
             name = symbol["name"]
             qname = symbol["qualified_name"]
-            
+            if qname in qname_to_info:
+                continue
+            self._add_node(G, qname, label=name + "()", kind=symbol["kind"],
+                           color=self._get_color(len(qname_to_info)))
             qname_to_info[qname] = symbol
-            
-            if name not in name_to_qnames:
-                name_to_qnames[name] = []
-            name_to_qnames[name].append(qname)
-            
-            if kind == "method":
-                # Find class parent from qualified_name: e.g. module.Class.method -> Class
-                parts = qname.split(".")
-                if len(parts) >= 3:
-                    class_name = parts[-2]
-                    if class_name not in class_to_methods:
-                        class_to_methods[class_name] = []
-                    class_to_methods[class_name].append(qname)
-
-        # Add all defined function/method symbols as nodes in the call graph
-        for idx, (qname, info) in enumerate(qname_to_info.items()):
-            if info["kind"] in ("function", "method"):
-                # We classify color/kind
-                G.add_node(qname, label=info["name"] + "()", kind=info["kind"], color=self._get_color(idx))
+            name_to_qnames.setdefault(name, []).append(qname)
 
         # 2. Extract call references inside each function/method body
         # We read the file content and do a simple string/regex analysis on the lines of the function.
         # This is fast, robust, and handles cases tree-sitter might miss in complex code.
-        for qname, info in list(qname_to_info.items()):
-            if info["kind"] not in ("function", "method"):
-                continue
-                
+        current_file = None
+        lines = []
+        for qname, info in qname_to_info.items():
             file_path = checkout_path / info["file_path"]
             if not file_path.exists():
                 continue
                 
             try:
-                # Read the lines of this function/method
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    lines = f.readlines()
+                if file_path != current_file:
+                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                        lines = f.readlines()
+                    current_file = file_path
                     
                 # line index is 0-based, start_line/end_line are 1-based
                 start = max(0, info["start_line"] - 1)
@@ -215,7 +219,7 @@ class GraphAgent:
                 
                 # Simple approximation: find names followed by '('
                 # e.g. verify_token(args)
-                calls = re.findall(r"([a-zA-Z0-9_]+)\s*\(", func_body)
+                calls = dict.fromkeys(match[1] for match in re.finditer(r"([a-zA-Z0-9_]+)\s*\(", func_body))
                 
                 for call_name in calls:
                     # Ignore python builtins
@@ -232,7 +236,9 @@ class GraphAgent:
                             # 2. If it's in the same file: highly likely.
                             # 3. If it is imported in the file: highly likely.
                             # Since it's an approximate call graph, we link it.
-                            G.add_edge(qname, cand)
+                            self._add_edge(G, qname, cand)
+            except AnalysisLimitError:
+                raise
             except Exception as e:
                 print(f"Error building calls for {qname}: {e}")
 

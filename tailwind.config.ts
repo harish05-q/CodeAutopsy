@@ -5,12 +5,12 @@ export default {
   theme: {
     extend: {
       colors: {
-        paper: "#f4f1e8",
-        ink: "#20241f",
-        ember: "#e85d3f",
-        acid: "#d9ee68",
-        mint: "#8bd3bd",
-        peach: "#f4b183",
+        paper: "#f4f1ea",
+        ink: "#222524",
+        ember: "#ae441f",
+        acid: "#f1d6c7",
+        mint: "#d8ddd4",
+        peach: "#ecd9c1",
       },
       boxShadow: {
         plate: "0 14px 35px rgba(54, 50, 39, .10)",

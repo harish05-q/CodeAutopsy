@@ -1,223 +1,175 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Background, Controls, Edge, Handle, MarkerType, MiniMap, Node, NodeProps, Position, ReactFlow } from "@xyflow/react";
-import { Braces, ChevronDown, Crosshair, Maximize2, Search, Share2 } from "lucide-react";
-import { fetchDependencyGraph, fetchCallGraph, type GraphNode, type GraphEdge } from "../api-client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, type Edge, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { ArrowRight, Braces, Crosshair, Search } from "lucide-react";
+import { fetchDependencyGraph, fetchCallGraph } from "../api-client";
 
-type ModuleData = { label: string; kind: string; files: number; tone: string };
+type GraphModule = Node<{ label: string; kind: string; emphasis?: "selected" | "linked" | "muted" }>;
 
-function ModuleNode({ data, selected }: NodeProps<Node<ModuleData>>) {
+function ModuleNode({ data }: NodeProps<GraphModule>) {
   return (
-    <div className={`min-w-[150px] rounded-2xl border-2 bg-[#faf8f1] p-3 shadow-[3px_3px_0_rgba(32,36,31,.16)] transition ${selected ? "scale-105 border-ember" : "border-ink/20"}`}>
-      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-0 !bg-ink" />
-      <div className="mb-3 flex items-center justify-between">
-        <span className="grid h-7 w-7 place-items-center rounded-lg" style={{ background: data.tone }}>
-          <Braces size={14} />
-        </span>
-        <span className="text-[9px] font-bold uppercase tracking-widest text-ink/35">{data.kind}</span>
-      </div>
-      <div className="font-mono text-xs font-bold break-all">{data.label}</div>
-      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-0 !bg-ink" />
+    <div className="map-node" data-emphasis={data.emphasis}>
+      <Handle type="target" position={Position.Left} className="map-handle" />
+      <div><Braces aria-hidden size={13} /><span>{data.kind}</span></div>
+      <strong title={data.label}>{data.label}</strong>
+      <Handle type="source" position={Position.Right} className="map-handle" />
     </div>
   );
 }
 
 const nodeTypes = { module: ModuleNode };
+const fitOptions = { padding: 0.19, maxZoom: 1.2 };
 
 interface GraphViewProps {
   kind: "dependencies" | "calls";
   repoId: string;
+  runId: string;
 }
 
-export function GraphView({ kind, repoId }: GraphViewProps) {
-  const [nodes, setNodes] = useState<Node<ModuleData>[]>([]);
+export function GraphView({ kind, repoId, runId }: GraphViewProps) {
+  const [nodes, setNodes] = useState<GraphModule[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
-  const [selected, setSelected] = useState<string>("");
+  const [selected, setSelected] = useState("");
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("");
+  const [neighborsOnly, setNeighborsOnly] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState("");
-
+  const [error, setError] = useState("");
+  const flow = useRef<ReactFlowInstance<GraphModule, Edge> | null>(null);
   const isCalls = kind === "calls";
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    setErrorMsg("");
-    
-    async function loadGraph() {
-      try {
-        const fetchMethod = isCalls ? fetchCallGraph : fetchDependencyGraph;
-        const data = await fetchMethod(repoId);
-        
-        if (active) {
-          // Format nodes and edges to xyflow ReactFlow structure
-          const formattedNodes: Node<ModuleData>[] = data.nodes.map(n => ({
-            id: n.id,
-            type: "module",
-            position: n.position,
-            data: {
-              label: n.data.label,
-              kind: n.data.kind,
-              files: n.data.files || 1,
-              tone: n.data.tone || "#f4b183"
-            }
-          }));
-
-          const formattedEdges: Edge[] = data.edges.map(e => ({
-            id: e.id,
-            source: e.source,
-            target: e.target,
-            animated: e.animated,
-            style: e.style,
-            markerEnd: {
-              type: MarkerType.ArrowClosed,
-              color: e.markerEnd?.color || "#5f685e"
-            }
-          }));
-
-          setNodes(formattedNodes);
-          setEdges(formattedEdges);
-          
-          if (formattedNodes.length > 0) {
-            setSelected(formattedNodes[0].id);
-          } else {
-            setSelected("");
-          }
-          setLoading(false);
-        }
-      } catch (err: any) {
-        if (active) {
-          setErrorMsg(err.message || "Failed to load graph data.");
-          setLoading(false);
-        }
-      }
-    }
-
-    loadGraph();
+    setError("");
+    const read = isCalls ? fetchCallGraph : fetchDependencyGraph;
+    void read(repoId, runId).then((data) => {
+      if (!active) return;
+      setNodes(data.nodes.map((item) => ({
+        id: item.id, position: item.position, type: "module",
+        data: { label: item.data.label, kind: item.data.kind },
+      })));
+      setEdges(data.edges.map(({ id, source, target }) => ({ id, source, target })));
+      setSelected("");
+      setQuery("");
+      setFilter("");
+      setNeighborsOnly(false);
+    }).catch(() => {
+      if (active) setError("The graph could not be loaded for this run.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
     return () => { active = false; };
-  }, [kind, repoId, isCalls]);
+  }, [isCalls, repoId, runId]);
 
-  const selectedNode = useMemo(() => nodes.find((node) => node.id === selected), [nodes, selected]);
+  const lookup = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const kinds = useMemo(() => Array.from(new Set(nodes.map((node) => node.data.kind))).sort(), [nodes]);
+  const connections = useMemo(() => {
+    const incoming = new Set<string>();
+    const outgoing = new Set<string>();
+    for (const edge of edges) {
+      if (edge.target === selected) incoming.add(edge.source);
+      if (edge.source === selected) outgoing.add(edge.target);
+    }
+    return { incoming, outgoing, neighbors: new Set([selected, ...incoming, ...outgoing]) };
+  }, [selected, edges]);
 
-  // Compute graph properties for selection side panel
-  const incomingCount = useMemo(() => edges.filter(e => e.target === selected).length, [edges, selected]);
-  const outgoingCount = useMemo(() => edges.filter(e => e.source === selected).length, [edges, selected]);
+  const graph = useMemo(() => {
+    const search = query.trim().toLowerCase();
+    const shown = new Set<string>();
+    const visibleNodes = nodes.map((node): GraphModule => {
+      const hidden = (filter !== "" && filter !== node.data.kind)
+        || (!node.data.label.toLowerCase().includes(search))
+        || (neighborsOnly && selected !== "" && !connections.neighbors.has(node.id));
+      if (!hidden) shown.add(node.id);
+      const emphasis = node.id === selected ? "selected" : connections.neighbors.has(node.id) ? "linked" : selected ? "muted" : undefined;
+      return { ...node, hidden, data: { ...node.data, emphasis } };
+    });
+    const visibleEdges = edges.map((edge) => {
+      const related = edge.source === selected || edge.target === selected;
+      const color = related ? "#ff976e" : "#88877c";
+      return {
+        ...edge,
+        hidden: !shown.has(edge.source) || !shown.has(edge.target),
+        markerEnd: { type: MarkerType.ArrowClosed, color },
+        style: { stroke: color, strokeWidth: related ? 2.2 : 1.15, opacity: !selected || related ? 1 : 0.27 },
+      };
+    });
+    return { nodes: visibleNodes, edges: visibleEdges, count: shown.size };
+  }, [connections, edges, filter, neighborsOnly, nodes, query, selected]);
 
-  const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => setSelected(node.id), []);
+  const showNode = (id: string) => {
+    setSelected(id);
+    setQuery("");
+    setFilter("");
+    window.requestAnimationFrame(() => {
+      if (lookup.has(id)) void flow.current?.fitView({ ...fitOptions, nodes: [{ id }] });
+    });
+  };
 
-  const filteredNodes = useMemo(() => {
-    if (!query.trim()) return nodes;
-    return nodes.map(node => ({
-      ...node,
-      hidden: !node.data.label.toLowerCase().includes(query.toLowerCase())
-    }));
-  }, [nodes, query]);
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-3">
-        <span className="h-8 w-8 animate-spin rounded-full border-4 border-ink/15 border-t-ember" />
-        <span className="text-sm font-bold text-ink/50 uppercase tracking-widest">Constructing {kind} canvas...</span>
-      </div>
-    );
-  }
-
-  if (errorMsg) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] text-center max-w-md mx-auto">
-        <div className="text-ember font-bold mb-2">Error building graph relations</div>
-        <p className="text-xs text-ink/50 leading-5">{errorMsg}</p>
-      </div>
-    );
-  }
+  const connectionList = (label: string, entries: Set<string>) => (
+    <div className="map-connections">
+      <h3>{label}<span>{entries.size}</span></h3>
+      {entries.size === 0 ? <p>None</p> : (
+        <ul>{Array.from(entries).slice(0, 30).map((id) => (
+          <li key={id}><button type="button" onClick={() => showNode(id)}><span title={lookup.get(id)?.data.label}>{lookup.get(id)?.data.label ?? id}</span><ArrowRight size={13} aria-hidden /></button></li>
+        ))}</ul>
+      )}
+      {entries.size > 30 && <p>Showing the first 30 connections.</p>}
+    </div>
+  );
 
   return (
     <section>
-      <div className="mb-7 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-        <div>
-          <p className="eyebrow text-ember">Interactive specimen</p>
-          <h1 className="display mt-2 text-4xl font-bold sm:text-5xl">{isCalls ? "Call anatomy" : "Dependency map"}</h1>
-          <p className="mt-2 max-w-2xl text-sm text-ink/55 leading-6">
-            {isCalls 
-              ? "Follow execution flows and call paths parsed directly from AST function invocations." 
-              : "Trace package imports and module-to-module relations. Highlight nodes to trace connections."}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <button className="flex items-center gap-2 rounded-xl border border-ink/15 bg-white/60 px-4 py-2.5 text-xs font-bold hover:bg-white"><Share2 size={15} />Export</button>
-          <button className="grid h-10 w-10 place-items-center rounded-xl bg-ink text-paper"><Maximize2 size={16} /></button>
-        </div>
-      </div>
-      
-      <div className="card overflow-hidden">
-        <div className="flex flex-wrap items-center gap-2 border-b border-ink/10 p-3">
-          <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-xl border border-ink/15 bg-white/60 px-3 py-2">
-            <Search size={15} className="text-ink/35" />
-            <input 
-              value={query} 
-              onChange={(e) => setQuery(e.target.value)} 
-              className="w-full bg-transparent text-xs outline-none" 
-              placeholder={`Find a ${isCalls ? "function" : "module"}…`} 
-            />
+      <header className="report-heading">
+        <div><h1>{isCalls ? "Call graph" : "Dependency graph"}</h1>
+          <p>{isCalls ? "Explore inferred function calls and their callers." : "Trace the local imports that connect modules."}</p></div>
+      </header>
+      {loading ? <p className="report-empty card" role="status">Loading graph…</p> : error ? <p className="report-empty card" role="alert">{error}</p> : (
+        <div className="map-frame">
+          <div className="map-toolbar">
+            <label><Search size={15} aria-hidden /><input aria-label="Search graph nodes" placeholder={isCalls ? "Find a function" : "Find a module"} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+            <select aria-label="Filter node type" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="">All types</option>{kinds.map((item) => <option key={item}>{item}</option>)}</select>
+            <button type="button" onClick={() => { void flow.current?.fitView(fitOptions); }}><Crosshair size={14} aria-hidden />Fit map</button>
+            <span>{graph.count} / {nodes.length} nodes</span>
           </div>
-          <button className="flex items-center gap-2 rounded-xl border border-ink/15 px-3 py-2 text-xs font-bold">All layers <ChevronDown size={14} /></button>
-          <span className="ml-auto hidden items-center gap-2 pr-2 text-[10px] font-bold uppercase tracking-widest text-ink/35 sm:flex">
-            <span className="h-2 w-2 rounded-full bg-ember" />{nodes.length} nodes 
-            <span className="ml-2 h-2 w-2 rounded-full bg-mint" />{edges.length} links
-          </span>
-        </div>
-
-        <div className="grid min-h-[590px] lg:grid-cols-[1fr_280px]">
-          <div className="relative min-h-[480px] border-b border-ink/10 lg:border-b-0 lg:border-r">
-            {nodes.length > 0 ? (
-              <ReactFlow 
-                nodes={filteredNodes} 
-                edges={edges} 
-                nodeTypes={nodeTypes} 
-                onNodeClick={onNodeClick} 
-                fitView 
-                fitViewOptions={{ padding: 0.18 }} 
-                minZoom={0.25} 
-                maxZoom={1.8}
+          <div className="map-body">
+            <div className="map-canvas" aria-label={isCalls ? "Interactive call graph" : "Interactive dependency graph"}>
+              {nodes.length > 0 && <ReactFlow<GraphModule, Edge>
+                nodes={graph.nodes} edges={graph.edges} nodeTypes={nodeTypes} fitView fitViewOptions={fitOptions}
+                onInit={(instance) => { flow.current = instance; }}
+                onNodeClick={(_, node) => setSelected(node.id)}
+                onSelectionChange={({ nodes: selectedNodes }) => { if (selectedNodes[0]) setSelected(selectedNodes[0].id); }}
+                onPaneClick={() => { setSelected(""); setNeighborsOnly(false); }}
+                zoomOnScroll={false} preventScrolling={false}
+                minZoom={0.12} maxZoom={2.5} nodesDraggable={false} nodesConnectable={false}
+                onlyRenderVisibleElements
               >
-                <Background color="#a8a99f" gap={28} size={1} />
+                <Background gap={23} size={1} color="#6e6c61" />
                 <Controls showInteractive={false} />
-                <MiniMap nodeColor={(node) => (node.data as ModuleData).tone} maskColor="rgba(244,241,232,.7)" />
-              </ReactFlow>
-            ) : (
-              <div className="flex items-center justify-center h-full text-xs text-ink/40 font-bold uppercase tracking-widest">No graph nodes generated.</div>
-            )}
-            <div className="pointer-events-none absolute left-4 top-4 rounded-lg border border-ink/10 bg-paper/85 px-3 py-2 text-[10px] font-semibold text-ink/50 backdrop-blur">
-              <Crosshair size={12} className="mr-1 inline" />Drag to pan · scroll to zoom
+                {nodes.length > 8 && <MiniMap nodeColor={(node) => node.id === selected ? "#ff875a" : "#777b70"} maskColor="#25272466" />}
+              </ReactFlow>}
+              {graph.count === 0 && <p className="map-empty">{nodes.length ? "No nodes match these filters." : "No nodes were generated."}</p>}
             </div>
+            <aside className="map-inspector" aria-label="Node connections">
+              <p className="report-kicker">Selected {isCalls ? "function" : "module"}</p>
+              {selected ? <>
+                <h2>{lookup.get(selected)?.data.label ?? selected}</h2>
+                <button className="workspace-button" type="button" aria-pressed={neighborsOnly} onClick={() => {
+                  if (!neighborsOnly) {
+                    setQuery("");
+                    setFilter("");
+                  }
+                  setNeighborsOnly(!neighborsOnly);
+                }}>Focus connections</button>
+                {connectionList(isCalls ? "Called by" : "Imported by", connections.incoming)}
+                {connectionList(isCalls ? "Calls" : "Imports", connections.outgoing)}
+              </> : <p>Select a node to inspect its incoming and outgoing connections.</p>}
+            </aside>
           </div>
-          <aside className="bg-[#eee9dc] p-5 flex flex-col justify-between">
-            <div>
-              <p className="eyebrow text-ember">Selected {isCalls ? "function" : "module"}</p>
-              <h2 className="mt-3 break-all font-mono text-sm font-black">{selectedNode?.data.label ?? "Select a node"}</h2>
-              {selectedNode && (
-                <span className="mt-3 inline-block rounded-full bg-acid px-2.5 py-1 text-[9px] font-black uppercase tracking-widest">{selectedNode.data.kind}</span>
-              )}
-              <div className="mt-7 space-y-5">
-                {[
-                  [isCalls ? "Called by" : "Incoming references", incomingCount], 
-                  [isCalls ? "Invokes" : "Outgoing dependencies", outgoingCount], 
-                  ["Structure risk", selectedNode ? "Stable" : "N/A"]
-                ].map(([label, value]) => (
-                  <div key={label as string} className="border-b border-ink/10 pb-3">
-                    <div className="eyebrow text-ink/35">{label as string}</div>
-                    <div className="display mt-1 text-2xl font-bold">{value}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-            <button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-3 text-xs font-bold text-paper hover:bg-ember">
-              Open code segment
-            </button>
-          </aside>
         </div>
-      </div>
+      )}
     </section>
   );
 }

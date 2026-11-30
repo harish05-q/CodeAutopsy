@@ -2,7 +2,6 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
-from groq import Groq
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +24,11 @@ class ArchitectureAgent:
     def __init__(self, api_key: str = "", model_name: str = "llama-3.3-70b-versatile"):
         self.api_key = api_key
         self.model_name = model_name
-        self.client = Groq(api_key=api_key) if api_key else None
+        self.client = None
+        if api_key:
+            from groq import Groq
+
+            self.client = Groq(api_key=api_key)
 
     def _get_rule_based_fallback(self, manifest: Dict[str, Any], python_files: List[str]) -> ArchitectureInference:
         """Rule-based architectural inference when Groq LLM is not available."""

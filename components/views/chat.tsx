@@ -1,8 +1,8 @@
 "use client";
 
 import { FormEvent, useState, useRef, useEffect } from "react";
-import { ArrowUp, Bot, FileCode2, Lightbulb, MessageCircle, Paperclip, Sparkles, UserRound } from "lucide-react";
-import { sendChatMessage, type ChatSource } from "../api-client";
+import { ArrowUp, Bot, FileCode2, Lightbulb, MessageCircle, Sparkles, UserRound } from "lucide-react";
+import { AnalysisRequestError, requestIndexStatus, sendChatMessage, type ChatSource, type IndexStatus } from "../api-client";
 import { MarkdownRenderer } from "../markdown-renderer";
 
 type Message = { role: "user" | "assistant"; text: string; sources?: ChatSource[] };
@@ -16,24 +16,71 @@ const prompts = [
 
 interface ChatProps {
   repoId: string;
+  runId: string | null;
 }
 
-export function Chat({ repoId }: ChatProps) {
+export function Chat({ repoId, runId }: ChatProps) {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([
     { 
       role: "assistant", 
-      text: "I’ve mapped this repository's syntax structure and generated semantic code embeddings. Ask me how something works, where it is defined, or what files to read first." 
+      text: "Ask how something works, where it is defined, or what files to read first."
     },
   ]);
   const [thinking, setThinking] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [indexStatus, setIndexStatus] = useState<IndexStatus | null>(null);
+  const [indexError, setIndexError] = useState("");
+  const [semanticDisabled, setSemanticDisabled] = useState(false);
+  const [requestingIndex, setRequestingIndex] = useState(false);
+  const [statusAttempt, setStatusAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!runId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const check = async () => {
+      try {
+        const result = await requestIndexStatus(runId);
+        if (!active) return;
+        setIndexStatus(result);
+        if (result.status === "queued" || result.status === "indexing") {
+          timer = setTimeout(check, 2500);
+        }
+      } catch (err) {
+        if (active) {
+          setSemanticDisabled(err instanceof AnalysisRequestError && err.status === 503 && err.message.includes("disabled on this server"));
+          setIndexError(err instanceof Error ? err.message : "Could not check semantic indexing status.");
+        }
+      }
+    };
+    void check();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [runId, statusAttempt]);
+
+  const buildIndex = async () => {
+    if (!runId) return;
+    setIndexError("");
+    setRequestingIndex(true);
+    try {
+      setIndexStatus(await requestIndexStatus(runId, "POST"));
+      setStatusAttempt((attempt) => attempt + 1);
+    } catch (err) {
+      setIndexError(err instanceof Error ? err.message : "Could not start semantic indexing.");
+    } finally {
+      setRequestingIndex(false);
+    }
+  };
   
   // Reference for auto-scrolling chat history
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
   };
 
   useEffect(() => {
@@ -46,7 +93,7 @@ export function Chat({ repoId }: ChatProps) {
     setMessages([
       { 
         role: "assistant", 
-        text: "I’ve mapped this repository's syntax structure and generated semantic code embeddings. Ask me how something works, where it is defined, or what files to read first." 
+        text: "Ask how something works, where it is defined, or what files to read first."
       }
     ]);
   }, [repoId]);
@@ -60,7 +107,7 @@ export function Chat({ repoId }: ChatProps) {
     setThinking(true);
 
     try {
-      const response = await sendChatMessage(repoId, question, conversationId);
+      const response = await sendChatMessage(repoId, question, conversationId, runId);
       
       // Update session conversation ID
       if (response.conversation_id) {
@@ -93,19 +140,54 @@ export function Chat({ repoId }: ChatProps) {
     send(input);
   };
 
+  if (runId && indexStatus?.status !== "ready") {
+    const building = requestingIndex || indexStatus?.status === "queued" || indexStatus?.status === "indexing";
+    if (semanticDisabled) {
+      return (
+        <section>
+          <header className="report-heading"><div><h1>Repository chat</h1></div></header>
+          <p className="card report-block chat-unavailable" role="status">{indexError}</p>
+        </section>
+      );
+    }
+    return (
+      <section>
+        <header className="report-heading"><div><h1>Repository chat</h1></div></header>
+        <div className="card report-block max-w-xl">
+        <p className="mt-3 text-sm leading-6">
+          Build a semantic index for this analysis to search the repository and ask questions about its code.
+        </p>
+        {!building && !indexStatus && !indexError && <p role="status" className="mt-4 text-sm">Checking semantic availability.</p>}
+        {building && <p role="status" className="mt-4 text-sm">Building the semantic index…</p>}
+        {(indexError || indexStatus?.message) && (
+          <p role="alert" className="mt-4 text-sm text-ember">{indexError || indexStatus?.message}</p>
+        )}
+        {indexError ? (
+          <button type="button" onClick={() => {
+            setIndexError("");
+            setStatusAttempt((attempt) => attempt + 1);
+          }} className="mt-4 rounded-xl border border-ink/20 px-4 py-2 text-sm font-bold">
+            Check status
+          </button>
+        ) : !building && indexStatus && (
+          <button type="button" onClick={buildIndex} className="mt-4 rounded-xl bg-ember px-4 py-2 text-sm font-bold text-white">
+            {indexStatus.status === "failed" ? "Retry indexing" : "Build semantic index"}
+          </button>
+        )}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="flex min-h-[calc(100vh-156px)] flex-col">
-      <div className="mb-6">
-        <p className="eyebrow text-ember">Semantic repository search</p>
-        <h1 className="display mt-2 text-4xl font-bold sm:text-5xl">Ask the code.</h1>
-        <p className="mt-2 text-sm text-ink/50 leading-6">
-          Conversational responses grounded directly in retrieved source code chunks. Source links map to local workspace file lines.
-        </p>
-      </div>
+      <header className="report-heading">
+        <div><h1>Repository chat</h1><p>Ask about the code and explore answers with citations to source files.</p></div>
+      </header>
 
       <div className="card grid min-h-[620px] flex-1 overflow-hidden lg:grid-cols-[1fr_290px]">
         <div className="flex min-h-[600px] flex-col border-b border-ink/10 lg:border-b-0 lg:border-r">
-          <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 max-h-[500px]">
+          <div role="log" aria-label="Conversation" className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 max-h-[500px]">
             {messages.map((message, index) => (
               <div key={index} className={`flex gap-3 ${message.role === "user" ? "justify-end" : ""}`}>
                 {message.role === "assistant" && (
@@ -120,17 +202,14 @@ export function Chat({ repoId }: ChatProps) {
                   {message.role === "assistant" && message.sources && message.sources.length > 0 && (
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-ink/10 pt-3">
                       {message.sources.map((source, sIdx) => (
-                        <a 
+                        <span
                           key={sIdx}
-                          href={`file:///${source.file_path}`} 
-                          target="_blank" 
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1.5 rounded-lg bg-paper px-2 py-1 font-mono text-[9px] font-bold text-ink hover:bg-white transition"
+                          className="flex items-center gap-1.5 rounded-lg bg-paper px-2 py-1 font-mono text-[9px] font-bold text-ink"
                           title={`Relevance: ${Math.round(source.relevance_score * 100)}%`}
                         >
                           <FileCode2 size={11} />
                           {source.file_path.split("/").pop()}:{source.line_interval[0]}–{source.line_interval[1]}
-                        </a>
+                        </span>
                       ))}
                     </div>
                   )}
@@ -155,7 +234,6 @@ export function Chat({ repoId }: ChatProps) {
 
           <div className="border-t border-ink/10 bg-[#eee9dc]/70 p-3 sm:p-4 mt-auto">
             <form onSubmit={submit} className="flex items-end gap-2 rounded-2xl border border-ink/20 bg-white p-2 shadow-sm focus-within:border-ink">
-              <button type="button" className="grid h-10 w-10 shrink-0 place-items-center rounded-xl text-ink/35 hover:bg-paper hover:text-ink"><Paperclip size={17} /></button>
               <textarea 
                 value={input} 
                 onChange={(e) => setInput(e.target.value)} 
@@ -165,13 +243,15 @@ export function Chat({ repoId }: ChatProps) {
                     send(input); 
                   } 
                 }} 
-                rows={1} 
+                rows={1}
+                aria-label="Ask about this repository" 
                 className="max-h-28 min-h-10 flex-1 resize-none bg-transparent py-2.5 text-sm outline-none placeholder:text-ink/30" 
                 placeholder="Ask about architecture, files, or behavior…" 
               />
               <button 
                 type="submit"
-                disabled={!input.trim() || thinking} 
+                disabled={!input.trim() || thinking}
+                aria-label="Send question" 
                 className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-ember text-white transition hover:-translate-y-0.5 disabled:opacity-30"
               >
                 <ArrowUp size={17} />

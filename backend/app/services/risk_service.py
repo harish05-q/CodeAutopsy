@@ -25,7 +25,8 @@ class RiskReport(BaseModel):
     hotspots: List[Hotspot]
 
 class RiskService:
-    def __init__(self, coupling_threshold: int = 8):
+    def __init__(self, coupling_threshold: int = 8, max_cycle_findings: int = 20):
+        self.max_cycle_findings = max_cycle_findings
         self.coupling_threshold = coupling_threshold
 
     def analyze(self, run_id: str, ast_data: Dict[str, Any], dep_graph_data: Dict[str, Any]) -> RiskReport:
@@ -111,24 +112,30 @@ class RiskService:
         for edge in dep_graph_data.get("edges", []):
             G.add_edge(edge["source"], edge["target"])
 
-        # Detect cycles
-        cycles = list(nx.simple_cycles(G))
-        for cycle in cycles:
-            if len(cycle) >= 2:
-                cycle_str = " ↔ ".join(cycle[:3])
-                if len(cycle) > 3:
-                    cycle_str += "..."
-                findings.append(RiskFinding(
-                    type="Circular dependency",
-                    location=cycle_str,
-                    advice="Break the cycle by extracting shared types, helper functions, or constants to a separate leaf module.",
-                    risk="High",
-                    file_path=cycle[0]
-                ))
-                # Add risk penalty to all files in the cycle
-                for f in cycle:
-                    if f in file_risk_scores:
-                        file_risk_scores[f] = file_risk_scores.get(f, 0.0) + 40.0
+        # One representative cycle per cyclic component, without enumerating all cycles.
+        cycle_findings = 0
+        for component in nx.strongly_connected_components(G):
+            if len(component) < 2:
+                continue
+            if cycle_findings >= self.max_cycle_findings:
+                break
+            cycle = nx.find_cycle(G.subgraph(component), source=min(component))
+            cycle_path = [source for source, _ in cycle[:3]]
+            if len(cycle) <= 3:
+                cycle_path.append(cycle[0][0])
+            else:
+                cycle_path.append("...")
+            findings.append(RiskFinding(
+                type="Circular dependency",
+                location=" → ".join(cycle_path),
+                advice="Break this cycle by extracting shared responsibilities to a separate leaf module.",
+                risk="High",
+                file_path=cycle[0][0],
+            ))
+            cycle_findings += 1
+            for file_path in component:
+                if file_path in file_risk_scores:
+                    file_risk_scores[file_path] += 40.0
 
         # 3. High Coupling Check
         for node in G.nodes:

@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-import numpy as np
 from pydantic import BaseModel
 
 class CodeChunk(BaseModel):
@@ -134,6 +133,7 @@ class EmbeddingAgent:
 
         # 3. Create and Write FAISS Index
         import faiss
+        import numpy as np
         embeddings_np = np.array(embeddings).astype("float32")
         # embeddings_np = embeddings.astype("float32")
         dimension = embeddings_np.shape[1]

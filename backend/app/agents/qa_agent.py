@@ -2,9 +2,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-import numpy as np
 from pydantic import BaseModel
-from groq import Groq
 from backend.app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -24,7 +22,11 @@ class QaAgent:
     def __init__(self, api_key: str = "", model_name: str = "llama-3.3-70b-versatile"):
         self.api_key = api_key
         self.model_name = model_name
-        self.client = Groq(api_key=api_key) if api_key else None
+        self.client = None
+        if api_key:
+            from groq import Groq
+
+            self.client = Groq(api_key=api_key)
         self._model = None
 
     @property
@@ -66,7 +68,7 @@ class QaAgent:
             sources=citations
         )
 
-    def run(self, repository_id: str, question: str) -> QaResponse:
+    def run(self, repository_id: str, question: str, index_dir: Path | None = None) -> QaResponse:
         """
         Runs RAG:
         1. Embeds question.
@@ -74,7 +76,7 @@ class QaAgent:
         3. Prompts Groq with context chunks.
         4. Returns structured answer and citations.
         """
-        faiss_dir = settings.ANALYSIS_DIR / repository_id / "faiss"
+        faiss_dir = (index_dir or settings.ANALYSIS_DIR / repository_id) / "faiss"
         index_path = faiss_dir / "index.faiss"
         chunks_path = faiss_dir / "chunks.json"
 

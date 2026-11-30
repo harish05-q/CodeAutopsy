@@ -1,19 +1,43 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { 
-  ArrowUpRight, BookOpen, Boxes, Braces, CircleHelp, Command, 
-  FileCode2, GitBranch, HeartPulse, Menu, MessageCircle, 
-  PanelLeftClose, Search, Settings2, ShieldAlert, Sparkles, X, Play, Check, Clock3
+import Link from "next/link";
+import { useState, useEffect, useRef, useId, lazy, Suspense, type ReactNode } from "react";
+import {
+  ArrowUpRight, BookOpen, Boxes, Braces, Check, CircleHelp, Code2, FileCode2,
+  GitBranch, Menu, MessageCircle, Plus, ScanLine, Search, Settings2, ShieldAlert, X,
 } from "lucide-react";
 import { navItems, type ViewId } from "./mock-data";
 import { Overview } from "./views/overview";
-import { GraphView } from "./views/graph-view";
 import { Architecture } from "./views/architecture";
 import { Onboarding } from "./views/onboarding";
 import { Risks } from "./views/risks";
 import { Chat } from "./views/chat";
-import { fetchOverview, analyzeRepository, fetchAnalysisStatus, API_BASE, type OverviewData } from "./api-client";
+import { fetchOverview, analyzeRepository, AnalysisRequestError, LOCAL_GROQ_SETTINGS, type AnalysisStatus, type OverviewData } from "./api-client";
+
+import { trackAnalysis } from "./analysis-tracking";
+
+const GraphView = lazy(() => import("./views/graph-view").then((module) => ({ default: module.GraphView })));
+
+const TRACKED_RUN = "codeautopsy.trackedRun";
+
+type SavedSubmission = { url: string; ref: string; key: string; runId?: string };
+
+const analysisErrors: Record<string, string> = {
+  analysis_interrupted: "Analysis was interrupted before it finished. Submit again to start a new run.",
+  clone_failed: "Could not fetch the repository. Check its URL, access, and the requested ref.",
+  ref_not_found: "The requested branch or tag was not found.",
+  clone_timeout: "Git timed out while fetching the repository.",
+  git_unavailable: "Git is unavailable on the analysis server.",
+  no_python_source: "This repository has no Python files available to analyze.",
+  repo_size_limit: "The repository exceeds the analysis size limit.",
+  repo_file_limit: "The repository contains too many tracked files.",
+  repo_output_limit: "Git exceeded the analysis output limit.",
+  python_file_limit: "A Python source file exceeds the per-file size limit.",
+  python_total_limit: "Python source exceeds the total size limit.",
+  ast_symbol_limit: "The repository contains too many Python symbols.",
+  graph_node_limit: "A generated graph exceeds the node limit.",
+  graph_edge_limit: "A generated graph exceeds the edge limit.",
+};
 
 const icons = { 
   overview: BookOpen, 
@@ -29,6 +53,12 @@ export function Dashboard() {
   const [view, setView] = useState<ViewId>("overview");
   const [sidebar, setSidebar] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [commandsQuery, setCommandsQuery] = useState("");
+  const navigationToggle = useRef<HTMLButtonElement>(null);
+  const navigationClose = useRef<HTMLButtonElement>(null);
+  const navigationRail = useRef<HTMLElement>(null);
+  const [commit, setCommit] = useState<string | null>(null);
+  const [analyzedRef, setAnalyzedRef] = useState<string | null>(null);
   
   // Dynamic case state
   const [repoId, setRepoId] = useState<string | null>(null);
@@ -42,6 +72,12 @@ export function Dashboard() {
   const [stage, setStage] = useState("idle");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [tracking, setTracking] = useState<{ runId: string } | null>(null);
+  const [loadedRunId, setLoadedRunId] = useState<string | null>(null);
+  const [retryLabel, setRetryLabel] = useState("");
+  const [recoveryMsg, setRecoveryMsg] = useState("");
+  const savedSubmission = useRef<SavedSubmission | null>(null);
+  const submitting = useRef(false);
   
   // Custom API configurations
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -51,7 +87,32 @@ export function Dashboard() {
   // Load API Key on client-side mount
   useEffect(() => {
     if (typeof window !== "undefined") {
-      setApiKeyInput(localStorage.getItem("groq_api_key") || "");
+      if (LOCAL_GROQ_SETTINGS) setApiKeyInput(localStorage.getItem("groq_api_key") || "");
+      const saved = sessionStorage.getItem(TRACKED_RUN);
+      if (!saved) return;
+      let runId: string | undefined;
+      try {
+        const prior: SavedSubmission = JSON.parse(saved);
+        if (typeof prior?.url === "string" && typeof prior.ref === "string" && typeof prior.key === "string") {
+          savedSubmission.current = prior;
+          setUrl(prior.url);
+          setRef(prior.ref);
+          runId = typeof prior.runId === "string" ? prior.runId : undefined;
+          if (!runId) {
+            setNewCase(true);
+            setErrorMsg("The previous submission was not confirmed. Retry to check it using the same key.");
+            setRetryLabel("Retry submission");
+          }
+        }
+      } catch {
+        // A previous dashboard version stored only the run ID.
+        if (/^[0-9A-HJKMNP-TV-Z]{26}$/.test(saved)) runId = saved;
+      }
+      if (runId) {
+        setNewCase(true);
+        setIsAnalyzing(true);
+        setTracking({ runId });
+      }
     }
   }, []);
 
@@ -59,100 +120,124 @@ export function Dashboard() {
     if (typeof window !== "undefined") {
       localStorage.setItem("groq_api_key", apiKeyInput);
       setSettingsOpen(false);
-      alert("System configuration updated successfully!");
+
     }
   };
 
   const selectView = (id: ViewId) => { 
     setView(id); 
     setSidebar(false); 
-    setCommandOpen(false); 
+    setCommandOpen(false);
+    setCommandsQuery(""); 
   };
 
-  // Helper to load repository overview
-  const loadRepository = async (id: string) => {
-    try {
-      const data = await fetchOverview(id);
-      setRepoData(data);
-      setRepoId(id);
-    } catch (err) {
-      console.error("Error fetching overview data:", err);
+  useEffect(() => {
+    if (!tracking) return;
+    const { runId } = tracking;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const clearSavedRun = () => {
+      savedSubmission.current = null;
+      sessionStorage.removeItem(TRACKED_RUN);
+    };
+    const onStatus = (payload: AnalysisStatus) => {
+      setProgress(payload.progress);
+      setStage(payload.stage);
+      setRecoveryMsg("");
+    };
+
+    async function follow() {
+      let result: AnalysisStatus | undefined;
+      try {
+        result = await trackAnalysis(runId, signal, onStatus, (delay) => {
+          setRecoveryMsg("Waiting for the analysis server. Retrying in " + Math.ceil(delay / 1000) + " seconds.");
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        setRecoveryMsg("");
+        setIsAnalyzing(false);
+        if (error instanceof AnalysisRequestError && error.status === 404) {
+          clearSavedRun();
+          setErrorMsg("This analysis run could not be found. Start a new run.");
+        } else {
+          setErrorMsg("The analysis server is still unavailable. Reconnect to check this run.");
+          setRetryLabel("Reconnect");
+        }
+        return;
+      }
+      if (!result || signal.aborted) return;
+      if (result.status === "failed") {
+        setErrorMsg(analysisErrors[result.error_code ?? ""] ?? ("Analysis failed during " + result.stage + "."));
+        clearSavedRun();
+        setIsAnalyzing(false);
+        return;
+      }
+
+      try {
+        const data = await fetchOverview(result.repository_id, runId, signal);
+        if (signal.aborted) return;
+        setRepoData(data);
+        setCommit(result.commit_sha ?? null);
+        setAnalyzedRef(result.requested_ref ?? null);
+        setRepoId(result.repository_id);
+        setLoadedRunId(runId);
+        setView("overview");
+        setNewCase(false);
+        clearSavedRun();
+      } catch {
+        if (signal.aborted) return;
+        setErrorMsg("Analysis completed, but the report could not be loaded.");
+        setRetryLabel("Retry loading report");
+      } finally {
+        if (!signal.aborted) setIsAnalyzing(false);
+      }
     }
-  };
 
-  // Submits repository analysis and listens to SSE stream
+    void follow();
+    return () => controller.abort();
+  }, [tracking]);
+
   const triggerAnalysis = async () => {
-    if (!url.trim()) return;
+    const repositoryUrl = url.trim();
+    const requestedRef = ref.trim();
+    if (!repositoryUrl || submitting.current) return;
+
+    const prior = savedSubmission.current;
+    const request: SavedSubmission = prior?.url === repositoryUrl && prior.ref === requestedRef
+      ? prior
+      : { url: repositoryUrl, ref: requestedRef, key: crypto.randomUUID() };
     setIsAnalyzing(true);
+    setErrorMsg("");
+    setRetryLabel("");
+    setRecoveryMsg("");
+    if (request.runId) {
+      setTracking({ runId: request.runId });
+      return;
+    }
+
+    submitting.current = true;
+    savedSubmission.current = request;
+    sessionStorage.setItem(TRACKED_RUN, JSON.stringify(request));
+    setTracking(null);
     setProgress(0);
     setStage("submitting");
-    setErrorMsg("");
-    
+
     try {
-      const response = await analyzeRepository(url, ref);
-      const runId = response.run_id;
-      const repositoryId = response.repository_id;
-
-      // Subscribe to Server Sent Events
-      const eventSource = new EventSource(`${API_BASE}/analysis/${runId}/events`);
-      
-      eventSource.addEventListener("stage.progress", (event: any) => {
-        try {
-          const payload = JSON.parse(event.data);
-          setProgress(payload.progress);
-          setStage(payload.stage);
-          
-          if (payload.status === "completed") {
-            eventSource.close();
-            setIsAnalyzing(false);
-            setNewCase(false);
-            loadRepository(repositoryId);
-          } else if (payload.status === "failed") {
-            eventSource.close();
-            setIsAnalyzing(false);
-            setErrorMsg(payload.error_code || "Analysis failed.");
-          }
-        } catch (e) {
-          console.error("Error parsing progress event:", e);
-        }
-      });
-
-      eventSource.onerror = (err) => {
-        console.error("SSE Connection error, falling back to polling:", err);
-        eventSource.close();
-        // The stream can drop (proxy timeouts, server restarts); keep tracking via the status endpoint
-        let failures = 0;
-        const poll = async () => {
-          try {
-            const run = await fetchAnalysisStatus(runId);
-            failures = 0;
-            setProgress(run.progress);
-            setStage(run.stage);
-            if (run.status === "completed") {
-              setIsAnalyzing(false);
-              setNewCase(false);
-              loadRepository(repositoryId);
-              return;
-            } else if (run.status === "failed") {
-              setIsAnalyzing(false);
-              setErrorMsg(run.error_code || "Analysis failed.");
-              return;
-            }
-          } catch (e) {
-            if (++failures >= 5) {
-              setIsAnalyzing(false);
-              setErrorMsg("Lost connection to analysis server.");
-              return;
-            }
-          }
-          setTimeout(poll, 3000);
-        };
-        poll();
-      };
-
-    } catch (err: any) {
+      const response = await analyzeRepository(request.url, request.ref, request.key);
+      request.runId = response.run_id;
+      sessionStorage.setItem(TRACKED_RUN, JSON.stringify(request));
+      setTracking({ runId: response.run_id });
+    } catch (error) {
       setIsAnalyzing(false);
-      setErrorMsg(err.message || "Failed to start analysis.");
+      if (error instanceof AnalysisRequestError && error.status < 500) {
+        setErrorMsg(error.message);
+        if (error.status === 429) setRetryLabel("Retry submission");
+      } else {
+        setErrorMsg("Submission was not confirmed. The server may be starting. Retry to check using the same key.");
+        setRetryLabel("Retry submission");
+      }
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -162,307 +247,225 @@ export function Dashboard() {
       case "ast": return "Extracting AST symbols";
       case "graph": return "Constructing relationship graphs";
       case "embed": return "Creating semantic embeddings & FAISS index";
-      case "report": return "Authoring architecture & onboarding documentation";
+      case "risk": return "Checking maintainability and dependency risks";
+      case "report": return "Generating reports";
       case "complete": return "Analysis complete";
-      case "submitting": return "Enqueuing case file";
-      default: return "Processing codebase";
+      case "submitting": return "Submitting analysis";
+      default: return "Waiting for the analyzer";
     }
   };
 
-  return (
-    <div className="grain min-h-screen bg-paper text-ink">
-      <aside className={`fixed inset-y-0 left-0 z-50 flex w-[278px] flex-col border-r border-ink/15 bg-[#ebe6d8] p-4 transition-transform duration-300 lg:translate-x-0 ${sidebar ? "translate-x-0" : "-translate-x-full"}`}>
-        <div className="flex h-16 items-center justify-between px-2">
-          <button onClick={() => selectView("overview")} className="flex items-center gap-3 text-left">
-            <span className="grid h-10 w-10 rotate-3 place-items-center rounded-xl bg-ember text-paper shadow-[3px_3px_0_#20241f]">
-              <HeartPulse size={21} strokeWidth={2.4} />
-            </span>
-            <span>
-              <span className="display block text-xl font-bold leading-none">CodeAutopsy</span>
-              <span className="mt-1 block text-[9px] font-bold uppercase tracking-[.2em] text-ink/50">Repository intelligence</span>
-            </span>
-          </button>
-          <button className="p-2 lg:hidden" onClick={() => setSidebar(false)} aria-label="Close menu"><X size={20} /></button>
-        </div>
 
-        <div className="mt-5 rounded-2xl border border-ink/15 bg-paper/70 p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="eyebrow text-ink/45">Case file</span>
-            <span className={`relative h-2 w-2 rounded-full pulse-dot ${repoId ? "bg-[#4f9d78] text-[#4f9d78]" : "bg-ink/20 text-ink/20"}`} />
-          </div>
-          {repoData ? (
-            <button onClick={() => setNewCase(true)} className="flex w-full items-center gap-3 rounded-xl bg-white/60 px-3 py-3 text-left transition hover:bg-white">
-              <span className="grid h-8 w-8 place-items-center rounded-lg bg-ink text-acid"><Command size={15} /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-bold">{repoData.owner} / {repoData.name}</span>
-                <span className="text-[11px] text-ink/50">branch · analyzed recently</span>
-              </span>
-              <ArrowUpRight size={14} className="text-ink/40" />
-            </button>
-          ) : (
-            <button onClick={() => setNewCase(true)} className="flex w-full items-center gap-3 rounded-xl bg-white/30 px-3 py-3 text-left transition hover:bg-white border-2 border-dashed border-ink/15">
-              <span className="grid h-8 w-8 place-items-center rounded-lg bg-ink/10 text-ink/40"><Command size={15} /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-bold text-ink/65">No case loaded</span>
-                <span className="text-[11px] text-ink/40">Dissect a repo now</span>
-              </span>
-              <PlusIcon size={14} className="text-ink/30" />
-            </button>
+  useEffect(() => {
+    const openCommands = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && repoId && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        setCommandsQuery("");
+        setCommandOpen(true);
+      }
+      if (event.key === "Escape") setSidebar(false);
+    };
+    window.addEventListener("keydown", openCommands);
+    return () => window.removeEventListener("keydown", openCommands);
+  }, [repoId]);
+
+  useEffect(() => {
+    if (!sidebar) return;
+    const rail = navigationRail.current;
+    const focusFrame = window.requestAnimationFrame(() => navigationClose.current?.focus());
+    const drawerLayout = window.matchMedia("(max-width: 800px)");
+    const closeOnResize = () => { if (!drawerLayout.matches) setSidebar(false); };
+    drawerLayout.addEventListener("change", closeOnResize);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      drawerLayout.removeEventListener("change", closeOnResize);
+      const focused = document.activeElement;
+      if (focused === document.body || rail?.contains(focused)) navigationToggle.current?.focus();
+    };
+  }, [sidebar]);
+
+  const currentView = navItems.find((item) => item.id === view)?.label || "Overview";
+  const stageIndex = stages.findIndex((item) => item.id === stage);
+  const reportReady = repoId && loadedRunId && repoData;
+  const openAnalysis = () => {
+    setSidebar(false);
+    if (reportReady) setNewCase(true);
+    else document.getElementById("repository-url")?.focus();
+  };
+
+  const retry = () => {
+    if (retryLabel === "Retry submission") {
+      void triggerAnalysis();
+    } else if (tracking) {
+      setErrorMsg("");
+      setRetryLabel("");
+      setRecoveryMsg("");
+      setIsAnalyzing(true);
+      setTracking({ runId: tracking.runId });
+    }
+  };
+
+  const submissionForm = (
+    <form className="analysis-form" onSubmit={(event) => { event.preventDefault(); void triggerAnalysis(); }}>
+      <label htmlFor="repository-url">Public GitHub repository</label>
+      <div className="analysis-input"><GitBranch aria-hidden size={18} /><input id="repository-url" type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repository" disabled={isAnalyzing} required spellCheck={false} /></div>
+      <div className="analysis-form-actions">
+        <div><label htmlFor="repository-ref">Branch, tag or commit</label><input id="repository-ref" className="workspace-field" value={ref} onChange={(event) => setRef(event.target.value)} placeholder="Default branch" disabled={isAnalyzing} spellCheck={false} /></div>
+        <button type="submit" className="workspace-button workspace-primary" disabled={!url.trim() || isAnalyzing}>{isAnalyzing ? "Analysis in progress" : "Analyze repository"}<ArrowUpRight size={16} aria-hidden /></button>
+      </div>
+      {(isAnalyzing || tracking || recoveryMsg || errorMsg) && (
+        <section className="analysis-progress" aria-label="Analysis progress">
+          {isAnalyzing && (
+            <>
+              <div className="progress-caption"><span role="status">{getStageLabel(stage)}</span><strong>{progress}%</strong></div>
+              <progress max={100} value={progress} aria-label="Analysis completion" />
+              <ol className="analysis-stages" aria-label="Analysis stages">
+                {stages.map((item, index) => (
+                  <li key={item.id} data-state={stage === "complete" || index < stageIndex ? "done" : index === stageIndex ? "current" : "waiting"} aria-current={index === stageIndex ? "step" : undefined}>
+                    <span>{stage === "complete" || index < stageIndex ? <Check size={12} aria-hidden /> : <i />}</span>{item.label}
+                  </li>
+                ))}
+              </ol>
+            </>
           )}
-        </div>
+          {recoveryMsg && <p role="status" className="analysis-notice">{recoveryMsg}</p>}
+          {errorMsg && <div role="alert" className="analysis-error"><p>{errorMsg}</p>{retryLabel && <button type="button" onClick={retry}>{retryLabel}</button>}</div>}
+          {tracking && <p className="analysis-run">Run <code>{tracking.runId}</code></p>}
+        </section>
+      )}
+    </form>
+  );
 
-        <nav className="mt-6 flex-1 space-y-1 overflow-auto no-scrollbar">
-          <p className="eyebrow mb-3 px-3 text-ink/35">Examination</p>
+  return (
+    <div className="workspace">
+      <a href="#workspace-main" className="skip-nav">Skip to report</a>
+      {sidebar && <button type="button" onClick={() => setSidebar(false)} className="workspace-scrim" tabIndex={-1} aria-hidden="true" />}
+      <aside ref={navigationRail} onKeyDown={(event) => {
+        if (!sidebar || event.key !== "Tab") return;
+        const controls = event.currentTarget.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)");
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }} id="report-navigation" className={"workspace-rail" + (sidebar ? " rail-open" : "")} aria-label="Workspace sidebar">
+        <div className="rail-brand"><Link href="/" className="product-mark"><ScanLine size={19} aria-hidden />CodeAutopsy<span aria-hidden>.</span></Link><button ref={navigationClose} type="button" onClick={() => setSidebar(false)} className="workspace-icon rail-close" aria-label="Close navigation"><X size={18} /></button></div>
+        <button type="button" className="rail-start" onClick={openAnalysis}><Plus size={17} aria-hidden />New analysis</button>
+        {repoData && <p className="rail-repo"><GitBranch size={15} aria-hidden /><span title={repoData.owner + "/" + repoData.name}>{repoData.owner}/{repoData.name}</span></p>}
+        <nav aria-label="Report sections" className="rail-nav">
           {navItems.map((item) => {
             const Icon = icons[item.id];
-            const active = view === item.id;
-            return (
-              <button 
-                key={item.id} 
-                onClick={() => repoId ? selectView(item.id) : setNewCase(true)} 
-                disabled={!repoId && item.id !== "overview"}
-                className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition ${active ? "bg-ink text-paper" : "text-ink/65 hover:bg-white/60 hover:text-ink"} disabled:opacity-40`}
-              >
-                <Icon size={17} strokeWidth={active ? 2.4 : 1.8} />
-                <span className="flex-1 font-semibold">{item.label}</span>
-                <span className={`font-mono text-[9px] ${active ? "text-acid" : "text-ink/30 group-hover:text-ink/50"}`}>{item.index}</span>
-              </button>
-            );
+            return <button key={item.id} type="button" disabled={!reportReady && item.id !== "overview"} aria-current={view === item.id ? "page" : undefined} onClick={() => selectView(item.id)}><Icon aria-hidden size={17} /><span>{item.label}</span></button>;
           })}
         </nav>
-
-        <div className="space-y-1 border-t border-ink/10 pt-3">
-          <button onClick={() => setSettingsOpen(true)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-ink/55 hover:bg-white/60 hover:text-ink"><Settings2 size={17} />Settings</button>
-          <button onClick={() => setInfoOpen(true)} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-ink/55 hover:bg-white/60 hover:text-ink"><CircleHelp size={17} />How it works</button>
+        <div className="rail-footer">
+          {LOCAL_GROQ_SETTINGS && <button type="button" onClick={() => setSettingsOpen(true)}><Settings2 size={17} aria-hidden />Settings</button>}
+          <button type="button" onClick={() => setInfoOpen(true)}><CircleHelp size={17} aria-hidden />How it works</button>
         </div>
       </aside>
 
-      {sidebar && <button onClick={() => setSidebar(false)} className="fixed inset-0 z-40 bg-ink/30 backdrop-blur-sm lg:hidden" aria-label="Close navigation" />}
-
-      <main className="min-h-screen lg:pl-[278px]">
-        <header className="sticky top-0 z-30 flex h-[76px] items-center gap-3 border-b border-ink/10 bg-paper/85 px-4 backdrop-blur-xl sm:px-7 lg:px-10">
-          <button onClick={() => setSidebar(true)} className="rounded-lg p-2 hover:bg-ink/5 lg:hidden" aria-label="Open menu"><Menu size={21} /></button>
-          <div className="min-w-0 flex-1">
-            <div className="eyebrow mb-1 text-ember">Live examination</div>
-            {repoData ? (
-              <div className="truncate text-sm font-semibold text-ink/65">
-                github.com/{repoData.owner}/{repoData.name} <span className="text-ink/30">/</span> <span className="text-ink">{navItems.find((item) => item.id === view)?.label}</span>
-              </div>
-            ) : (
-              <div className="truncate text-sm font-semibold text-ink/40">Select or upload a repository to inspect</div>
-            )}
-          </div>
-          <button onClick={() => setCommandOpen(true)} className="hidden min-w-[230px] items-center gap-2 rounded-xl border border-ink/15 bg-white/50 px-3 py-2.5 text-left text-xs text-ink/45 transition hover:border-ink/30 hover:bg-white sm:flex">
-            <Search size={15} /><span className="flex-1">Jump to anything</span><kbd className="rounded border border-ink/15 bg-paper px-1.5 py-0.5 font-mono text-[9px]">⌘ K</kbd>
-          </button>
-          <button className="relative grid h-10 w-10 place-items-center rounded-full border border-ink/15 bg-mint text-sm font-black transition hover:-rotate-3">HA<span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-paper bg-ember" /></button>
+      <div className="workspace-body">
+        <header className="workspace-header">
+          <button ref={navigationToggle} type="button" className="workspace-icon workspace-menu" onClick={() => setSidebar(true)} aria-expanded={sidebar} aria-controls="report-navigation" aria-label="Open report navigation"><Menu size={19} /></button>
+          <div className="workspace-crumb"><span>Workspace</span><span aria-hidden>/</span><strong>{reportReady ? currentView : "New analysis"}</strong></div>
+          {reportReady && (isAnalyzing || errorMsg) && <button type="button" className="workspace-button workspace-progress-button" onClick={() => setNewCase(true)}>{isAnalyzing ? "View progress" : "Analysis status"}</button>}
+          {reportReady && <button type="button" className="workspace-button workspace-command" aria-label="Jump to report" onClick={() => { setCommandsQuery(""); setCommandOpen(true); }}><Search size={15} aria-hidden /><span>Jump to report</span><kbd>Ctrl K</kbd></button>}
         </header>
-
-        <div className="paper-grid min-h-[calc(100vh-76px)] p-4 sm:p-7 lg:p-10">
-          <div key={view} className="mx-auto max-w-[1440px] reveal">
-            {repoId && repoData ? (
-              <>
-                {view === "overview" && <Overview onNavigate={selectView} repoData={repoData} onNewCase={() => setNewCase(true)} />}
-                {view === "dependencies" && <GraphView kind="dependencies" repoId={repoId} />}
-                {view === "calls" && <GraphView kind="calls" repoId={repoId} />}
-                {view === "architecture" && <Architecture repoId={repoId} />}
-                {view === "onboarding" && <Onboarding repoId={repoId} />}
-                {view === "risks" && <Risks repoId={repoId} />}
-                {view === "chat" && <Chat repoId={repoId} />}
-              </>
-            ) : (
-              // Welcome / Landing Empty State
-              <div className="flex flex-col items-center justify-center min-h-[50vh] text-center max-w-xl mx-auto py-12">
-                <span className="grid h-16 w-16 rotate-6 place-items-center rounded-2xl bg-acid text-ink shadow-[4px_4px_0_#20241f] mb-8">
-                  <Sparkles size={28} />
-                </span>
-                <h1 className="display text-4xl font-semibold leading-[.96] mb-4">No repository dissected yet.</h1>
-                <p className="text-sm leading-6 text-ink/55 mb-8">Paste a public GitHub repository link below to clone, index, and analyze it with static analysis graphs and Groq LLM intelligence.</p>
-                <button 
-                  onClick={() => setNewCase(true)} 
-                  className="px-6 py-3.5 bg-ember font-bold text-white rounded-xl shadow-[4px_4px_0_#20241f] transition hover:-translate-y-0.5 hover:shadow-[6px_6px_0_#20241f] active:translate-y-0 active:shadow-[2px_2px_0_#20241f] flex items-center gap-2"
-                >
-                  Start new examination
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </main>
-
-      {commandOpen && (
-        <div className="fixed inset-0 z-[70] grid place-items-start bg-ink/35 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={() => setCommandOpen(false)}>
-          <div onMouseDown={(event) => event.stopPropagation()} className="w-full max-w-xl overflow-hidden rounded-2xl border border-ink/20 bg-[#faf8f1] shadow-2xl">
-            <div className="flex items-center gap-3 border-b border-ink/10 px-5 py-4"><Search size={18} /><input autoFocus className="w-full bg-transparent text-sm outline-none placeholder:text-ink/35" placeholder="Search files, functions, insights…" /><kbd className="text-xs text-ink/35">ESC</kbd></div>
-            <div className="p-2">
-              <p className="eyebrow px-3 py-2 text-ink/35">Go to</p>
-              {navItems.map((item) => { 
-                const Icon = icons[item.id]; 
-                return (
-                  <button 
-                    key={item.id} 
-                    onClick={() => repoId ? selectView(item.id) : setNewCase(true)} 
-                    disabled={!repoId && item.id !== "overview"}
-                    className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold hover:bg-paper-deep text-left disabled:opacity-40"
-                  >
-                    <Icon size={17} />
-                    <span className="flex-1">{item.label}</span>
-                    <span className="text-[10px] text-ink/30">{item.index}</span>
-                  </button>
-                );
-              })}
+        <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+          {reportReady ? (
+            <div key={view + loadedRunId} className="workspace-content reveal">
+              {view === "overview" && <Overview onNavigate={selectView} repoData={repoData} onNewCase={() => setNewCase(true)} commit={commit} analyzedRef={analyzedRef} />}
+              {(view === "dependencies" || view === "calls") && (
+                <Suspense fallback={<p className="report-empty card" role="status">Opening graph view.</p>}>
+                  <GraphView kind={view} repoId={repoId} runId={loadedRunId} />
+                </Suspense>
+              )}
+              {view === "architecture" && <Architecture repoId={repoId} runId={loadedRunId} />}
+              {view === "onboarding" && <Onboarding repoId={repoId} runId={loadedRunId} />}
+              {view === "risks" && <Risks repoId={repoId} runId={loadedRunId} />}
+              {view === "chat" && <Chat repoId={repoId} runId={loadedRunId} />}
             </div>
+          ) : (
+            <section className="workspace-intake reveal">
+              <div className="intake-copy">
+                <span className="workspace-glyph"><Code2 size={24} aria-hidden /></span>
+                <h1>Analyze a repository.</h1>
+                <p>Start with a public Python repository on GitHub. The report maps its imports, calls, architecture, and most relevant maintainability findings.</p>
+              </div>
+              <div className="intake-panel">{submissionForm}</div>
+            </section>
+          )}
+        </main>
+      </div>
+
+      {newCase && reportReady && <WorkspaceDialog title="New analysis" onClose={() => setNewCase(false)}>{submissionForm}</WorkspaceDialog>}
+      {commandOpen && reportReady && (
+        <WorkspaceDialog title="Jump to report" onClose={() => setCommandOpen(false)}>
+          <label className="sr-only" htmlFor="report-search">Find a report section</label>
+          <input id="report-search" data-dialog-focus className="workspace-field w-full" placeholder="Find a report section" value={commandsQuery} onChange={(event) => setCommandsQuery(event.target.value)} />
+          <div className="dialog-nav">
+            {navItems.filter((item) => item.label.toLowerCase().includes(commandsQuery.trim().toLowerCase())).map((item) => {
+              const Icon = icons[item.id];
+              return <button key={item.id} type="button" onClick={() => selectView(item.id)}><Icon size={16} aria-hidden />{item.label}</button>;
+            })}
+            {!navItems.some((item) => item.label.toLowerCase().includes(commandsQuery.trim().toLowerCase())) && <p>No matching report sections.</p>}
           </div>
-        </div>
+        </WorkspaceDialog>
       )}
-
-      {newCase && (
-        <div className="fixed inset-0 z-[80] grid place-items-center bg-ink/45 p-4 backdrop-blur-sm" onMouseDown={() => !isAnalyzing && setNewCase(false)}>
-          <div onMouseDown={(e) => e.stopPropagation()} className="relative w-full max-w-2xl overflow-hidden rounded-[28px] border border-ink/20 bg-[#faf8f1] p-6 shadow-2xl sm:p-9">
-            {!isAnalyzing && (
-              <button onClick={() => setNewCase(false)} className="absolute right-5 top-5 rounded-full border border-ink/15 p-2 hover:bg-ink/5"><X size={18} /></button>
-            )}
-            <div className="mb-7 grid h-12 w-12 place-items-center rounded-2xl bg-acid shadow-[3px_3px_0_#20241f]"><Sparkles size={21} /></div>
-            <p className="eyebrow text-ember">Open a new case</p>
-            <h2 className="display mt-2 text-4xl font-bold">What are we dissecting?</h2>
-            <p className="mt-2 text-sm text-ink/50 font-medium">Paste a public GitHub repository URL. Python repositories are supported in this release.</p>
-            
-            <div className="mt-7 flex flex-col gap-3">
-              <div className="flex flex-col gap-2 rounded-2xl border border-ink/20 bg-white p-2 focus-within:border-ink sm:flex-row">
-                <input 
-                  value={url} 
-                  onChange={(e) => setUrl(e.target.value)} 
-                  placeholder="https://github.com/owner/repository" 
-                  disabled={isAnalyzing}
-                  className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm outline-none" 
-                />
-                <button 
-                  onClick={triggerAnalysis} 
-                  className="flex items-center justify-center gap-2 rounded-xl bg-ember px-5 py-3 text-sm font-bold text-white disabled:opacity-50" 
-                  disabled={!url.trim() || isAnalyzing}
-                >
-                  {isAnalyzing ? (
-                    <><span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />Dissecting</>
-                  ) : (
-                    <><Play size={15} fill="currentColor" />Analyze</>
-                  )}
-                </button>
-              </div>
-
-              <div className="flex items-center gap-3 px-1.5">
-                <label className="text-xs font-bold text-ink/50 uppercase tracking-wider">Branch/Ref:</label>
-                <input 
-                  value={ref}
-                  onChange={(e) => setRef(e.target.value)}
-                  placeholder="main"
-                  disabled={isAnalyzing}
-                  className="w-24 bg-transparent border-b border-ink/20 text-xs font-bold text-ink focus:border-ink outline-none"
-                />
-              </div>
-            </div>
-
-            {errorMsg && (
-              <div className="mt-4 p-3 bg-ember/10 border border-ember/25 text-ember text-xs font-bold rounded-xl">
-                {errorMsg}
-              </div>
-            )}
-
-            {isAnalyzing && (
-              <div className="mt-6">
-                <div className="mb-2 flex justify-between text-[10px] font-bold uppercase tracking-[.13em]">
-                  <span>{getStageLabel(stage)}</span>
-                  <span>{progress}%</span>
-                </div>
-                <div className="h-3 overflow-hidden rounded-full border border-ink/15 bg-paper">
-                  <div className="h-full bg-gradient-to-r from-ember via-peach to-acid transition-all duration-500" style={{ width: `${progress}%` }} />
-                </div>
-              </div>
-            )}
-            
-            <div className="mt-7 flex items-center gap-2 text-[11px] text-ink/40"><Clock3 size={14} />Most repositories take 2–5 minutes. You can safely leave this screen.</div>
-          </div>
-        </div>
+      {LOCAL_GROQ_SETTINGS && settingsOpen && (
+        <WorkspaceDialog title="Workspace settings" onClose={() => setSettingsOpen(false)}>
+          <form className="analysis-form" onSubmit={(event) => { event.preventDefault(); saveSettings(); }}>
+            <label htmlFor="groq-key">Groq API key</label>
+            <input id="groq-key" className="workspace-field" type="password" autoComplete="off" value={apiKeyInput} onChange={(event) => setApiKeyInput(event.target.value)} />
+            <p className="workspace-caption">Saved in this browser and sent to the analysis server with analysis and chat requests. A key is useful only on servers with Groq enabled.</p>
+            <button type="submit" className="workspace-button workspace-primary">Save settings</button>
+          </form>
+        </WorkspaceDialog>
       )}
-
-      {settingsOpen && (
-        <div className="fixed inset-0 z-[80] grid place-items-center bg-ink/45 p-4 backdrop-blur-sm" onMouseDown={() => setSettingsOpen(false)}>
-          <div onMouseDown={(e) => e.stopPropagation()} className="relative w-full max-w-md overflow-hidden rounded-[28px] border border-ink/20 bg-[#faf8f1] p-6 shadow-2xl sm:p-8">
-            <button onClick={() => setSettingsOpen(false)} className="absolute right-5 top-5 rounded-full border border-ink/15 p-2 hover:bg-ink/5"><X size={18} /></button>
-            <div className="mb-6 grid h-12 w-12 place-items-center rounded-2xl bg-acid shadow-[3px_3px_0_#20241f]"><Settings2 size={21} /></div>
-            <p className="eyebrow text-ember">System Configuration</p>
-            <h2 className="display mt-1 text-3xl font-bold">Settings</h2>
-            
-            <div className="mt-6 space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-ink/65 uppercase tracking-wider">Groq API Key</label>
-                <input 
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="gsk_..."
-                  className="w-full rounded-xl border border-ink/15 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-ink"
-                />
-                <p className="text-[10px] text-ink/40">Stored locally in your browser's localStorage. Never sent to third parties except when authenticating requests directly with Groq.</p>
-              </div>
-
-              <button 
-                onClick={saveSettings}
-                className="w-full py-3 bg-ink text-paper font-bold rounded-xl shadow-[3px_3px_0_#20241f] transition hover:-translate-y-0.5 hover:shadow-[4px_4px_0_#20241f]"
-              >
-                Save configurations
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {infoOpen && (
-        <div className="fixed inset-0 z-[80] grid place-items-center bg-ink/45 p-4 backdrop-blur-sm" onMouseDown={() => setInfoOpen(false)}>
-          <div onMouseDown={(e) => e.stopPropagation()} className="relative w-full max-w-2xl overflow-hidden rounded-[28px] border border-ink/20 bg-[#faf8f1] p-6 shadow-2xl sm:p-9 max-h-[85vh] overflow-y-auto no-scrollbar">
-            <button onClick={() => setInfoOpen(false)} className="absolute right-5 top-5 rounded-full border border-ink/15 p-2 hover:bg-ink/5"><X size={18} /></button>
-            <div className="mb-6 grid h-12 w-12 place-items-center rounded-2xl bg-acid shadow-[3px_3px_0_#20241f]"><CircleHelp size={21} /></div>
-            <p className="eyebrow text-ember">Technical overview</p>
-            <h2 className="display mt-1 text-3xl font-bold mb-4">How CodeAutopsy Works</h2>
-            
-            <div className="space-y-6 text-sm text-ink/75 leading-relaxed">
-              <div>
-                <h3 className="font-bold text-ink mb-1">1. Shallow Repository Cloning</h3>
-                <p>The orchestrator performs a shallow checkout (`git clone --depth 1`) to checkout your codebase branch immediately without downloading historical Git blobs, respecting size limits.</p>
-              </div>
-              
-              <div>
-                <h3 className="font-bold text-ink mb-1">2. AST Syntax Extraction</h3>
-                <p>We use Tree-Sitter parser bindings to parse all `.py` files, building an accurate inventory of classes, functions, decorator nodes, and import symbols. Cyclomatic complexity is calculated directly by counting conditional branches inside the AST subtree.</p>
-              </div>
-
-              <div>
-                <h3 className="font-bold text-ink mb-1">3. Graph Construction</h3>
-                <p>Using NetworkX, we model imports as module dependency graphs and find approximate execution call pathways by resolving invoked identifiers to defined function namespaces. Coordinate layouts are generated using spring layouts for React Flow.</p>
-              </div>
-
-              <div>
-                <h3 className="font-bold text-ink mb-1">4. Semantic Indexing (FAISS)</h3>
-                <p>Files are chunked syntactically around class/function definitions. Chunks are embedded using Sentence-Transformers (`all-MiniLM-L6-v2`) and stored in a local, fast CPU flat L2 FAISS vector index.</p>
-              </div>
-
-              <div>
-                <h3 className="font-bold text-ink mb-1">5. LLM-Authored Documentation & RAG</h3>
-                <p>All structured inputs are compiled. Groq LLM parses details to write onboarding guides, architectural boundary maps, and answers natural chat queries, returning source citations matching line intervals.</p>
-              </div>
-            </div>
-          </div>
-        </div>
+        <WorkspaceDialog title="How analysis works" onClose={() => setInfoOpen(false)}>
+          <ol className="workspace-help">
+            <li><strong>Checkout</strong><p>The analyzer fetches the selected revision of a public GitHub repository.</p></li>
+            <li><strong>Parse and map</strong><p>Tree-sitter extracts Python symbols and imports. CodeAutopsy builds dependency and approximate call graphs.</p></li>
+            <li><strong>Generate reports</strong><p>Static findings, architecture evidence and onboarding notes are saved against the analysis run.</p></li>
+          </ol>
+          <Link href="/#workflow" className="workspace-button">Product overview <ArrowUpRight aria-hidden size={16} /></Link>
+        </WorkspaceDialog>
       )}
     </div>
   );
 }
 
-// Simple internal helper icon
-function PlusIcon({ size, className }: { size: number; className?: string }) {
+const stages = [
+  { id: "clone", label: "Checkout" },
+  { id: "ast", label: "Parse" },
+  { id: "graph", label: "Map" },
+  { id: "risk", label: "Review" },
+  { id: "report", label: "Report" },
+];
+
+function WorkspaceDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const previousFocus = document.activeElement;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>("[data-dialog-focus]")?.focus();
+    return () => {
+      dialog.close();
+      if (previousFocus instanceof HTMLElement) previousFocus.focus();
+    };
+  }, []);
+
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <path d="M5 12h14" />
-      <path d="M12 5v14" />
-    </svg>
+    <dialog ref={ref} className="workspace-dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="workspace-dialog-inner">
+        <div className="workspace-dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" className="workspace-icon" onClick={onClose} aria-label="Close dialog"><X size={19} /></button></div>
+        {children}
+      </div>
+    </dialog>
   );
 }

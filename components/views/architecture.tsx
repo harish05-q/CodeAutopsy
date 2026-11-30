@@ -1,25 +1,21 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
-import { ArrowDown, CheckCircle2, Layers3, Lightbulb, Network, Quote, Server, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronDown, Layers3 } from "lucide-react";
 import { fetchArchitecture, type ArchitectureReport } from "../api-client";
+import { isSafeArchitectureDiagram, isSafeDiagramSvg } from "../report-content";
 
 interface ArchitectureProps {
   repoId: string;
+  runId: string;
 }
 
-const iconsMap: Record<string, any> = {
-  "0": Server,
-  "1": Network,
-  "2": Layers3,
-  "3": ShieldCheck,
-};
-
-export function Architecture({ repoId }: ArchitectureProps) {
+export function Architecture({ repoId, runId }: ArchitectureProps) {
   const [report, setReport] = useState<ArchitectureReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
-  const mermaidRef = useRef<HTMLDivElement>(null);
+  const [diagramUrl, setDiagramUrl] = useState<string | null>(null);
+  const [diagramUnavailable, setDiagramUnavailable] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -28,7 +24,7 @@ export function Architecture({ repoId }: ArchitectureProps) {
 
     async function loadArchitecture() {
       try {
-        const data = await fetchArchitecture(repoId);
+        const data = await fetchArchitecture(repoId, runId);
         if (active) {
           setReport(data);
           setLoading(false);
@@ -43,148 +39,115 @@ export function Architecture({ repoId }: ArchitectureProps) {
 
     loadArchitecture();
     return () => { active = false; };
-  }, [repoId]);
+  }, [repoId, runId]);
 
-  // Dynamically initialize and render Mermaid diagram
   useEffect(() => {
-    if (!loading && report?.mermaid_diagram && mermaidRef.current) {
-      // Clear previous content
-      mermaidRef.current.innerHTML = `<div class="mermaid">${report.mermaid_diagram}</div>`;
-      
-      // Load and run mermaid compiler dynamically
-      import("mermaid").then((m) => {
-        m.default.initialize({ 
-          startOnLoad: true,
+    setDiagramUrl(null);
+    setDiagramUnavailable(false);
+    const source = report?.mermaid_diagram;
+    if (loading || !source) return;
+    if (!isSafeArchitectureDiagram(source)) {
+      setDiagramUnavailable(true);
+      return;
+    }
+
+    let active = true;
+    let imageUrl: string | undefined;
+    async function renderDiagram(diagram: string) {
+      try {
+        const { default: mermaid } = await import("mermaid");
+        if (!active) return;
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          htmlLabels: false,
+          flowchart: { htmlLabels: false },
+          maxTextSize: 20_000,
+          maxEdges: 200,
+          suppressErrorRendering: true,
           theme: "base",
           themeVariables: {
-            background: "#faf8f1",
-            primaryColor: "#d9ee68",
-            primaryTextColor: "#20241f",
-            lineColor: "#20241f",
-            secondaryColor: "#f4b183",
-            tertiaryColor: "#8bd3bd",
-          }
+            background: "#fffefa",
+            primaryColor: "#f1d6c7",
+            primaryTextColor: "#222524",
+            lineColor: "#222524",
+            secondaryColor: "#ecd9c1",
+            tertiaryColor: "#d8ddd4",
+          },
         });
-        m.default.contentLoaded();
-      }).catch((e) => {
-        console.error("Failed to load mermaid:", e);
-      });
+        const { svg } = await mermaid.render("codeautopsy-" + crypto.randomUUID(), diagram);
+        if (!active) return;
+        if (!isSafeDiagramSvg(svg)) {
+          setDiagramUnavailable(true);
+          return;
+        }
+        imageUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+        setDiagramUrl(imageUrl);
+      } catch {
+        if (active) setDiagramUnavailable(true);
+      }
     }
-  }, [loading, report]);
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-3">
-        <span className="h-8 w-8 animate-spin rounded-full border-4 border-ink/15 border-t-ember" />
-        <span className="text-sm font-bold text-ink/50 uppercase tracking-widest">Inferring system patterns...</span>
-      </div>
-    );
-  }
-
-  if (errorMsg || !report) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] text-center max-w-md mx-auto">
-        <div className="text-ember font-bold mb-2">Error loading architecture report</div>
-        <p className="text-xs text-ink/50 leading-5">{errorMsg || "No report available."}</p>
-      </div>
-    );
-  }
+    void renderDiagram(source);
+    return () => {
+      active = false;
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+    };
+  }, [loading, report?.mermaid_diagram]);
 
   return (
     <section>
-      <div className="mb-7">
-        <p className="eyebrow text-ember">Pattern inference · {report.confidence}% confidence</p>
-        <h1 className="display mt-2 text-4xl font-bold sm:text-5xl">Architecture report</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-6 text-ink/50">{report.reasoning}</p>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
-        <article className="card p-5 sm:p-7">
-          <div className="mb-6 flex items-center justify-between">
-            <div>
-              <p className="eyebrow text-ember">Structural section</p>
-              <h2 className="display mt-2 text-3xl font-bold">{report.layers.length} discernible layers</h2>
-            </div>
-            <div className="hidden -rotate-2 rounded-xl border-2 border-ember px-3 py-2 text-[10px] font-black uppercase tracking-widest text-ember sm:block">Strong match</div>
+      <header className="report-heading"><div><h1>Architecture report</h1><p>Inspect the inferred layers, diagram and evidence for this run.</p></div></header>
+      {loading ? <p className="report-empty card" role="status">Loading architecture…</p> : errorMsg || !report ? (
+        <p className="report-empty card" role="alert">{errorMsg || "No architecture report available."}</p>
+      ) : (
+        <>
+          <div className="report-grid">
+            <article className="card report-block">
+              <div className="report-block-title"><div><p><Layers3 size={17} aria-hidden />Primary pattern</p><h2>{report.pattern}</h2></div></div>
+              <p className="report-description">{report.reasoning}</p>
+              <div className="report-measure"><span>Inference confidence</span><strong>{report.confidence}%</strong></div>
+              <meter min={0} max={100} value={report.confidence} aria-label="Architecture inference confidence" />
+            </article>
+            <article className="card report-block">
+              <div className="report-block-title"><div><p>Alternative pattern</p><h2>{report.alternative_pattern}</h2></div></div>
+              <p className="report-description">{report.alternative_reasoning}</p>
+              <div className="report-measure"><span>Inference confidence</span><strong>{report.alternative_confidence}%</strong></div>
+              <meter min={0} max={100} value={report.alternative_confidence} aria-label="Alternative architecture confidence" />
+            </article>
           </div>
-          <div className="space-y-2">
-            {report.layers.map((layer, index) => {
-              const Icon = iconsMap[String(index)] || Layers3;
-              const colors = ["bg-peach", "bg-acid", "bg-mint", "bg-[#e3d3bc]"];
-              const colorClass = colors[index % colors.length];
-              
-              return (
-                <div key={layer.name}>
-                  <div className={`${colorClass} group flex items-center gap-4 rounded-2xl border border-ink/15 p-4 transition hover:translate-x-1`}>
-                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-ink text-paper"><Icon size={19} /></span>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold">{layer.name}</div>
-                      <div className="truncate text-xs text-ink/50">{layer.detail}</div>
-                    </div>
-                    <span className="font-mono text-[10px] text-ink/35">0{index + 1}</span>
-                  </div>
-                  {index < report.layers.length - 1 && <ArrowDown size={16} className="mx-auto my-1 text-ink/30" />}
-                </div>
-              );
-            })}
-          </div>
-        </article>
-
-        <div className="space-y-5">
-          <article className="card bg-ink p-6 text-paper">
-            <Quote className="text-acid" size={26} />
-            <p className="display mt-5 text-xl font-medium leading-snug">
-              “{report.reasoning.split(".")[0]}. The architectural boundaries are mapped and structured.”
-            </p>
-            <div className="mt-6 flex items-center gap-3">
-              <span className="grid h-9 w-9 place-items-center rounded-full bg-acid font-black text-ink">AI</span>
-              <div>
-                <div className="text-xs font-bold">Architecture Agent</div>
-                <div className="text-[10px] text-paper/40">Inference pass complete</div>
+          <div className="report-grid architecture-grid">
+            <article className="card report-block">
+              <div className="report-block-title"><div><p>Structure</p><h2>Layers</h2></div></div>
+              <div className="architecture-layers">
+                {report.layers.map((layer, index) => (
+                  <details key={layer.name} className="architecture-layer" open={index === 0 ? true : undefined}>
+                    <summary className="layer-summary"><Layers3 size={15} aria-hidden /><span>{layer.name}</span><ChevronDown size={15} aria-hidden /></summary>
+                    <p>{layer.detail}</p>
+                  </details>
+                ))}
+                {report.layers.length === 0 && <p className="report-description">No layers reported.</p>}
               </div>
-            </div>
-          </article>
-
-          <article className="card p-6">
-            <div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-xl bg-mint"><Lightbulb size={18} /></span><div><p className="eyebrow text-ink/35">Key evidence</p><h3 className="font-bold">Why this diagnosis?</h3></div></div>
-            <ul className="mt-5 space-y-3">
-              {report.evidence.map((item) => (
-                <li key={item} className="flex gap-3 text-sm leading-5 text-ink/60">
-                  <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-[#4f9d78]" />{item}
-                </li>
-              ))}
-            </ul>
-          </article>
-        </div>
-      </div>
-
-      {/* Render Mermaid flow diagram */}
-      <div className="card mt-5 p-6">
-        <div className="mb-5">
-          <p className="eyebrow text-ember">Visual diagram</p>
-          <h2 className="display text-2xl font-bold">Structural boundaries</h2>
-        </div>
-        <div 
-          ref={mermaidRef} 
-          className="flex justify-center bg-[#faf8f1] border border-ink/10 rounded-2xl p-5 overflow-auto max-w-full"
-        />
-      </div>
-
-      <article className="card mt-5 grid overflow-hidden md:grid-cols-3">
-        <div className="bg-ember p-6 text-white">
-          <p className="eyebrow text-white/60">Alternative pattern</p>
-          <div className="display mt-3 text-3xl font-bold">{report.alternative_pattern}</div>
-          <div className="mt-2 text-sm text-white/70">{report.alternative_confidence}% confidence</div>
-        </div>
-        <div className="p-6 md:col-span-2">
-          <p className="text-sm leading-6 text-ink/60">{report.alternative_reasoning}</p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            {[report.pattern, report.alternative_pattern, "Analyzed"].map((tag) => (
-              <span key={tag} className="rounded-full border border-ink/15 bg-paper px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider">{tag}</span>
-            ))}
+            </article>
+            <article className="card report-block">
+              <div className="report-block-title"><div><p>Structure</p><h2>Layer diagram</h2></div></div>
+              <div className="architecture-diagram">
+                {diagramUrl ? (
+                  <img src={diagramUrl} alt="Architecture diagram" />
+                ) : diagramUnavailable ? (
+                  <p className="report-description">This diagram could not be rendered securely.</p>
+                ) : (
+                  <p className="report-description" role="status">{report.mermaid_diagram ? "Rendering diagram…" : "No diagram available."}</p>
+                )}
+              </div>
+            </article>
           </div>
-        </div>
-      </article>
+          {report.evidence.length > 0 && <article className="card report-block architecture-evidence">
+            <div className="report-block-title"><div><h2>Supporting evidence</h2></div></div>
+            <ul>{report.evidence.map((item, index) => <li key={item + index}>{item}</li>)}</ul>
+          </article>}
+        </>
+      )}
     </section>
   );
 }

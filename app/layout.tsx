@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import "@xyflow/react/dist/style.css";
 
 export const metadata: Metadata = {
-  title: "CodeAutopsy — Repository Intelligence",
-  description: "Understand an unfamiliar codebase in five minutes.",
+  title: "CodeAutopsy · See how a codebase fits together",
+  description: "Analyze a public Python repository and explore its dependencies, architecture, and maintainability findings.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

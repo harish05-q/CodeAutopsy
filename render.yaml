@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: codeautopsy
+    runtime: python
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r backend/requirements-render.txt
+    startCommand: python -m uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SEMANTIC_ENABLED
+        value: "false"
+      - key: GROQ_ENABLED
+        value: "false"
+

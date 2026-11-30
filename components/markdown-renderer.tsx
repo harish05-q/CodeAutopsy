@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { Braces, ChevronRight, Copy, Check } from "lucide-react";
+import { safeReportLink } from "./report-content";
 
 interface MarkdownRendererProps {
   content: string;
@@ -147,7 +148,8 @@ function parseInlineMarkdown(text: string): React.ReactNode[] {
       const match = part.match(/\[(.*?)\]\((.*?)\)/);
       if (match) {
         const linkText = match[1];
-        const linkUrl = match[2];
+        const linkUrl = safeReportLink(match[2]);
+        if (!linkUrl) return linkText;
         return (
           <a
             key={index}

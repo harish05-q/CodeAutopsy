@@ -1,188 +1,70 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, ArrowUpRight, CircleCheck, Flame, Gauge, ScanSearch, ShieldAlert } from "lucide-react";
-import { fetchRisks, type RisksResponse, type Finding } from "../api-client";
+import { ChevronDown, ShieldAlert } from "lucide-react";
+import { fetchRisks, type RisksResponse } from "../api-client";
 
-interface RisksProps {
-  repoId: string;
-}
+const severityLevels = ["High", "Medium", "Low"] as const;
+type SeverityFilter = "All" | (typeof severityLevels)[number];
 
-export function Risks({ repoId }: RisksProps) {
+export function Risks({ repoId, runId }: { repoId: string; runId: string }) {
   const [report, setReport] = useState<RisksResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [severity, setSeverity] = useState<SeverityFilter>("All");
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setErrorMsg("");
-
-    async function loadRisks() {
-      try {
-        const data = await fetchRisks(repoId);
-        if (active) {
-          setReport(data);
-          setLoading(false);
-        }
-      } catch (err: any) {
-        if (active) {
-          setErrorMsg(err.message || "Failed to load risks data.");
-          setLoading(false);
-        }
-      }
-    }
-
-    loadRisks();
+    setReport(null);
+    setError("");
+    setSeverity("All");
+    void fetchRisks(repoId, runId)
+      .then((data) => { if (active) setReport(data); })
+      .catch(() => { if (active) setError("The risk report could not be loaded for this run."); });
     return () => { active = false; };
-  }, [repoId]);
+  }, [repoId, runId]);
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-3">
-        <span className="h-8 w-8 animate-spin rounded-full border-4 border-ink/15 border-t-ember" />
-        <span className="text-sm font-bold text-ink/50 uppercase tracking-widest">Dissecting code tissue...</span>
-      </div>
-    );
-  }
-
-  if (errorMsg || !report) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] text-center max-w-md mx-auto">
-        <div className="text-ember font-bold mb-2">Error loading risk metrics</div>
-        <p className="text-xs text-ink/50 leading-5">{errorMsg || "No report available."}</p>
-      </div>
-    );
-  }
-
-  const getMaintainabilityLabel = (score: number) => {
-    if (score > 85) return "Healthy";
-    if (score > 70) return "Good";
-    if (score > 50) return "Fair";
-    return "Degraded";
-  };
+  const findings = report?.findings ?? [];
+  const visible = severity === "All" ? findings : findings.filter((finding) => finding.risk === severity);
+  const sorted = [...visible].sort((a, b) => severityLevels.findIndex((level) => level === a.risk) - severityLevels.findIndex((level) => level === b.risk));
 
   return (
     <section>
-      <div className="mb-7">
-        <p className="eyebrow text-ember">Static analysis + graph heuristics</p>
-        <h1 className="display mt-2 text-4xl font-bold sm:text-5xl">Risk tissue</h1>
-        <p className="mt-2 max-w-2xl text-sm text-ink/50">
-          Not every anomaly is a disease. These are the structural anomalies most likely to impede additions, introduce regression bugs, or confuse new contributors.
-        </p>
-      </div>
-
-      <div className="mb-5 grid gap-4 md:grid-cols-[1.2fr_.8fr_.8fr]">
-        <article className="card flex items-center gap-6 bg-ink p-6 text-paper">
-          <div className="relative grid h-28 w-28 shrink-0 place-items-center rounded-full border-[9px] border-acid">
-            <span className="display text-4xl font-bold">{report.maintainability_score}</span>
-            <span className="absolute -bottom-2 rounded-full bg-ember px-2 py-1 text-[8px] font-black uppercase tracking-wider">
-              {getMaintainabilityLabel(report.maintainability_score)}
-            </span>
+      <header className="report-heading"><div><h1>Risk findings</h1><p>Review maintainability signals from this static analysis.</p></div></header>
+      {error ? <p className="report-empty card" role="alert">{error}</p> : !report ? <p className="report-empty card" role="status">Loading risk findings…</p> : (
+        <>
+          <div className="summary-measures risk-measures" aria-label="Risk summary">
+            <article><span>Maintainability</span><strong>{report.maintainability_score}<small> / 100</small></strong></article>
+            <article><span>Average complexity</span><strong>{report.avg_complexity}</strong></article>
+            <article><span>Open findings</span><strong>{findings.length}</strong></article>
           </div>
-          <div>
-            <p className="eyebrow text-acid">Maintainability</p>
-            <p className="mt-3 text-xs leading-5 text-paper/55">
-              Code health score calculated by class sizes, method weights, import coupling, and circular dependency checks.
-            </p>
-          </div>
-        </article>
-
-        <article className="card p-5">
-          <Flame className="text-ember" size={22} />
-          <div className="display mt-5 text-4xl font-bold">{report.hotspots.length}</div>
-          <div className="mt-1 text-xs font-bold uppercase tracking-widest">Hotspots</div>
-          <div className="mt-4 text-[11px] text-ink/40">
-            {report.hotspots.filter(h => h.risk === "High").length} require attention now
-          </div>
-        </article>
-
-        <article className="card p-5">
-          <Gauge className="text-[#9c8a2e]" size={22} />
-          <div className="display mt-5 text-4xl font-bold">{report.avg_complexity}</div>
-          <div className="mt-1 text-xs font-bold uppercase tracking-widest">Avg. complexity</div>
-          <div className="mt-4 text-[11px] text-ink/40">Inherent AST branch density</div>
-        </article>
-      </div>
-
-      <div className="grid gap-5 xl:grid-cols-[1.3fr_.7fr]">
-        <article className="card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-ink/10 p-5 sm:p-6">
-            <div>
-              <p className="eyebrow text-ember">Refactoring queue</p>
-              <h2 className="display mt-2 text-2xl font-bold">Findings by priority</h2>
-            </div>
-            <ScanSearch size={23} className="text-ink/30" />
-          </div>
-          <div>
-            {report.findings && report.findings.length > 0 ? (
-              report.findings.map((item, idx) => (
-                <div 
-                  key={`${item.location}-${idx}`} 
-                  className="group grid w-full gap-2 border-b border-ink/10 p-5 text-left last:border-0 hover:bg-white/50 sm:grid-cols-[150px_1fr_auto] sm:items-center"
-                >
-                  <div>
-                    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[9px] font-black uppercase tracking-widest ${item.risk === "High" ? "bg-ember/15 text-ember" : item.risk === "Medium" ? "bg-peach/35 text-[#986020]" : "bg-mint/30 text-[#39745e]"}`}>
-                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                      {item.risk}
-                    </span>
-                    <div className="mt-2 text-xs font-bold">{item.type}</div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate font-mono text-xs font-bold">{item.location}</div>
-                    <div className="mt-1 text-xs text-ink/45">{item.advice}</div>
-                  </div>
-                  <ArrowUpRight size={16} className="hidden text-ink/25 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-ember sm:block" />
+          <div className="report-grid risks-grid">
+            <article className="card findings-panel">
+              <header>
+                <h2>Findings</h2>
+                <div className="risk-filters" role="group" aria-label="Filter findings by severity">
+                  {(["All", ...severityLevels] as const).map((filter) => (
+                    <button type="button" key={filter} aria-pressed={filter === severity} onClick={() => setSeverity(filter)}>
+                      {filter} <span>{filter === "All" ? findings.length : findings.filter((item) => item.risk === filter).length}</span>
+                    </button>
+                  ))}
                 </div>
-              ))
-            ) : (
-              <div className="text-sm text-ink/40 font-semibold py-12 text-center">No refactoring findings identified. Codebase shows excellent metrics!</div>
-            )}
+              </header>
+              {sorted.length === 0 ? <p className="report-empty">{findings.length ? "No findings match this severity." : "No findings reported for this run."}</p> : sorted.map((item, index) => (
+                <details key={item.type + item.location + index} className="finding-row">
+                  <summary><span className="report-severity" data-level={item.risk.toLowerCase()}>{item.risk}</span><span><strong>{item.type}</strong><code>{item.location}</code></span><ChevronDown size={17} aria-hidden /></summary>
+                  <div><p>{item.advice}</p><code>{item.file_path}{item.line ? ":" + item.line : ""}</code></div>
+                </details>
+              ))}
+            </article>
+            <aside className="card report-block">
+              <div className="report-block-title"><div><p><ShieldAlert size={17} aria-hidden />Hotspots</p><h2>Files to review</h2></div></div>
+              {report.hotspots.length ? <ul className="hotspot-meters">{report.hotspots.map((item) => (
+                <li key={item.file}><div><code title={item.file}>{item.file}</code><strong>{item.score}</strong></div><meter min={0} max={100} value={item.score} aria-label={item.file + " risk score"} /></li>
+              ))}</ul> : <p className="report-description">No hotspots reported.</p>}
+            </aside>
           </div>
-        </article>
-
-        <aside className="space-y-5">
-          <article className="card p-5 sm:p-6">
-            <div className="flex items-center gap-3">
-              <span className="grid h-10 w-10 place-items-center rounded-xl bg-ember text-white"><ShieldAlert size={18} /></span>
-              <div>
-                <p className="eyebrow text-ink/35">Exposure</p>
-                <h3 className="font-bold">Highest-risk files</h3>
-              </div>
-            </div>
-            <div className="mt-6 space-y-5">
-              {report.hotspots && report.hotspots.length > 0 ? (
-                report.hotspots.map((item, index) => (
-                  <div key={item.file}>
-                    <div className="mb-2 flex gap-3">
-                      <span className="font-mono text-[10px] text-ink/25">0{index + 1}</span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-bold">{item.file}</span>
-                      <span className="text-xs font-black" style={{ color: item.color }}>{item.score}</span>
-                    </div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-ink/10">
-                      <div className="h-full rounded-full" style={{ width: `${item.score}%`, background: item.color }} />
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="text-xs text-ink/40 font-semibold text-center py-6">No hotspots detected.</div>
-              )}
-            </div>
-          </article>
-
-          <article className="rounded-[18px] border border-[#4f9d78]/30 bg-mint/35 p-5">
-            <div className="flex gap-3">
-              <CircleCheck className="shrink-0 text-[#39745e]" size={20} />
-              <div>
-                <div className="text-sm font-bold">No critical security smells</div>
-                <p className="mt-1 text-xs leading-5 text-ink/50">
-                  Static analysis did not identify any hard-coded secret keys, raw execution parameters, or unsafe file permissions.
-                </p>
-              </div>
-            </div>
-          </article>
-        </aside>
-      </div>
+        </>
+      )}
     </section>
   );
 }

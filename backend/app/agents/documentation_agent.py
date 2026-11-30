@@ -2,7 +2,6 @@ import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-from groq import Groq
 
 logger = logging.getLogger(__name__)
 
@@ -10,7 +9,11 @@ class DocumentationAgent:
     def __init__(self, api_key: str = "", model_name: str = "llama-3.3-70b-versatile"):
         self.api_key = api_key
         self.model_name = model_name
-        self.client = Groq(api_key=api_key) if api_key else None
+        self.client = None
+        if api_key:
+            from groq import Groq
+
+            self.client = Groq(api_key=api_key)
 
     def _generate_fallback_docs(self, manifest: Dict[str, Any], ast_data: Dict[str, Any]) -> Tuple[Dict[str, str], str, str]:
         """Generate static documentation fallback when Groq LLM is not configured."""

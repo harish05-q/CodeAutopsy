@@ -1,6 +1,12 @@
 import time
 import secrets
 
+
+class AnalysisLimitError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
 ENCODING = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 def encode_time(millis: int, length: int = 10) -> str:
