@@ -40,7 +40,7 @@
 <br/>
 
 <p align="center">
-  <img src="docs/screenshots/overview.png" alt="CodeAutopsy dashboard overview" width="100%"/>
+  <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="100%"/>
 </p>
 
 <p align="center">
