@@ -38,11 +38,21 @@
 </div>
 
 <br/>
- <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="30%" height="30%">
-  <img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="50%" height="50%">
-  <img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="50%" height="50%"/>
-  <img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="50%" height="50%"/>
-  <img src="docs/screenshots/risks.png" alt="CodeAutopsy risks" width="50%" height="50%"/>
+<table>
+  <tr>
+    <td><img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="100%"></td>
+    <td><img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="100%"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="100%"></td>
+    <td><img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="100%"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/screenshots/risks.png" alt="CodeAutopsy risks" width="50%">
+    </td>
+  </tr>
+</table>
 
 <p align="center">
   <!-- <sub><em>👆 Drop a hero screenshot or GIF at <code>docs/screenshots/overview.png</code> — see <a href="#-screenshots">Screenshots</a> below.</em></sub> -->
