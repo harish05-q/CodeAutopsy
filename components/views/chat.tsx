@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState, useRef, useEffect } from "react";
-import { ArrowUp, Bot, FileCode2, MessageCircle, UserRound } from "lucide-react";
+import { ArrowUp, Bot, FileCode2, Lightbulb, MessageCircle, Sparkles, UserRound } from "lucide-react";
 import { AnalysisRequestError, requestIndexStatus, sendChatMessage, type ChatSource, type IndexStatus } from "../api-client";
 import { MarkdownRenderer } from "../markdown-renderer";
 
@@ -10,7 +10,7 @@ type Message = { role: "user" | "assistant"; text: string; sources?: ChatSource[
 const prompts = [
   "How does authentication work?",
   "What should I read first?",
-  "Which modules connect the most parts of this repository?",
+  "Where is the orchestrator pipeline built?",
   "Explain the project execution flow"
 ];
 
@@ -146,7 +146,7 @@ export function Chat({ repoId, runId }: ChatProps) {
       return (
         <section>
           <header className="report-heading"><div><h1>Repository chat</h1></div></header>
-          <div className="chat-offline" role="status"><MessageCircle size={26}/><h2>Semantic search is offline</h2><p>{indexError}</p><small>Dependency maps, architecture and static reports are available from the report navigation.</small></div>
+          <p className="card report-block chat-unavailable" role="status">{indexError}</p>
         </section>
       );
     }
@@ -180,12 +180,12 @@ export function Chat({ repoId, runId }: ChatProps) {
   }
 
   return (
-    <section className="chat-room">
+    <section className="flex min-h-[calc(100vh-156px)] flex-col">
       <header className="report-heading">
         <div><h1>Repository chat</h1><p>Ask about the code and explore answers with citations to source files.</p></div>
       </header>
 
-      <div className="card chat-layout">
+      <div className="card grid min-h-[620px] flex-1 overflow-hidden lg:grid-cols-[1fr_290px]">
         <div className="flex min-h-[600px] flex-col border-b border-ink/10 lg:border-b-0 lg:border-r">
           <div role="log" aria-label="Conversation" className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6 max-h-[500px]">
             {messages.map((message, index) => (
@@ -261,9 +261,45 @@ export function Chat({ repoId, runId }: ChatProps) {
           </div>
         </div>
 
-        <aside className="chat-index"><h2>Explore the source</h2><p>Start a question about this revision.</p>
-          {prompts.map(prompt=><button key={prompt} disabled={thinking} onClick={()=>send(prompt)}><MessageCircle size={15}/>{prompt}</button>)}
-          <dl><dt>Index status</dt><dd>{indexStatus?.status || "Unknown"}</dd></dl>
+        <aside className="bg-[#eee9dc] p-5">
+          <div className="flex items-center gap-2">
+            <Sparkles size={17} className="text-ember" />
+            <p className="eyebrow">Good starting points</p>
+          </div>
+          <div className="mt-4 space-y-2">
+            {prompts.map((prompt) => (
+              <button 
+                key={prompt} 
+                onClick={() => send(prompt)} 
+                className="group flex w-full items-start gap-2 rounded-xl border border-ink/10 bg-white/45 p-3 text-left text-xs font-semibold leading-5 transition hover:border-ink/25 hover:bg-white"
+              >
+                <MessageCircle size={14} className="mt-0.5 shrink-0 text-ink/30 group-hover:text-ember" />
+                {prompt}
+              </button>
+            ))}
+          </div>
+          <div className="mt-7 rounded-2xl bg-ink p-4 text-paper">
+            <Lightbulb size={18} className="text-acid" />
+            <div className="mt-3 text-xs font-bold">Ask for comparisons</div>
+            <p className="mt-1 text-[11px] leading-5 text-paper/45">Try “compare the AST and graph agents” or “which module has the highest maintainability risk?”</p>
+          </div>
+          <div className="mt-6 border-t border-ink/10 pt-4">
+            <p className="eyebrow text-ink/35">Retrieval health</p>
+            <div className="mt-3 space-y-2 text-[11px]">
+              <div className="flex justify-between">
+                <span className="text-ink/45">Vector Store</span>
+                <strong>FAISS (Local)</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-ink/45">Embedding Model</span>
+                <strong>MiniLM-L6</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-ink/45">Index status</span>
+                <strong className="text-[#39745e]">Active</strong>
+              </div>
+            </div>
+          </div>
         </aside>
       </div>
     </section>

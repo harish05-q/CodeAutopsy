@@ -165,7 +165,7 @@ export function GraphView({ kind, repoId, runId }: GraphViewProps) {
                 }}>Focus connections</button>
                 {connectionList(isCalls ? "Called by" : "Imported by", connections.incoming)}
                 {connectionList(isCalls ? "Calls" : "Imports", connections.outgoing)}
-              </> : <div className="node-directory"><p>Select a node on the map or open a visible symbol below.</p><ul>{graph.nodes.filter(node => !node.hidden).slice(0, 20).map(node => <li key={node.id}><button onClick={() => showNode(node.id)}>{node.data.label}<ArrowRight size={13}/></button></li>)}</ul>{graph.count > 20 && <small>Search to narrow the list.</small>}</div>}
+              </> : <p>Select a node to inspect its incoming and outgoing connections.</p>}
             </aside>
           </div>
         </div>
