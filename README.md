@@ -38,7 +38,7 @@
 </div>
 
 <br/>
- <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="50%" height="50%"/>
+ <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="30%" height="30%">
   <img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="50%" height="50%">
   <img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="50%" height="50%"/>
   <img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="50%" height="50%"/>
