@@ -368,7 +368,7 @@ export function Dashboard() {
       <div className="workspace-body">
         <header className="workspace-header">
           <button ref={navigationToggle} type="button" className="workspace-icon workspace-menu" onClick={() => setSidebar(true)} aria-expanded={sidebar} aria-controls="report-navigation" aria-label="Open report navigation"><Menu size={19} /></button>
-          <div className="workspace-crumb"><span>Workspace</span><span aria-hidden>/</span><strong>{reportReady ? currentView : "New analysis"}</strong></div>
+          <div className="workspace-crumb"><span>{reportReady ? repoData.owner + "/" + repoData.name : "Workbench"}</span><span aria-hidden>/</span><strong>{reportReady ? currentView : "New analysis"}</strong></div>
           {reportReady && (isAnalyzing || errorMsg) && <button type="button" className="workspace-button workspace-progress-button" onClick={() => setNewCase(true)}>{isAnalyzing ? "View progress" : "Analysis status"}</button>}
           {reportReady && <button type="button" className="workspace-button workspace-command" aria-label="Jump to report" onClick={() => { setCommandsQuery(""); setCommandOpen(true); }}><Search size={15} aria-hidden /><span>Jump to report</span><kbd>Ctrl K</kbd></button>}
         </header>
@@ -389,11 +389,16 @@ export function Dashboard() {
           ) : (
             <section className="workspace-intake reveal">
               <div className="intake-copy">
-                <span className="workspace-glyph"><Code2 size={24} aria-hidden /></span>
-                <h1>Analyze a repository.</h1>
+                <p className="bench-label"><Code2 size={16} aria-hidden /> Analysis workbench</p>
+                <h1>Open a repository.</h1>
                 <p>Start with a public Python repository on GitHub. The report maps its imports, calls, architecture, and most relevant maintainability findings.</p>
               </div>
-              <div className="intake-panel">{submissionForm}</div>
+              <div className="intake-columns"><div className="intake-panel"><h2>Repository source</h2>{submissionForm}</div>
+                <aside className="intake-method"><h2>Inside the report</h2>
+                  <dl><dt><GitBranch size={17}/>Relationship maps</dt><dd>Explore module imports and inferred function calls.</dd>
+                  <dt><Braces size={17}/>Architecture</dt><dd>Inspect layers, confidence and the evidence behind each pattern.</dd>
+                  <dt><ShieldAlert size={17}/>Review notes</dt><dd>Locate maintainability risks and follow the generated reading guide.</dd></dl>
+                </aside></div>
             </section>
           )}
         </main>
