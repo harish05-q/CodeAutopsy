@@ -34,10 +34,6 @@ export function Overview({ onNavigate, repoData, onNewCase, commit, analyzedRef 
       <div className="summary-measures" aria-label="Repository statistics">
         {repoData.stats.map((stat) => <article key={stat.label}><span>{stat.label}</span><strong>{stat.value}</strong><small>{stat.note}</small></article>)}
       </div>
-      <nav className="overview-maps" aria-label="Explore relationship maps">
-        <button onClick={() => onNavigate("dependencies")}><Layers3/><span><strong>Dependency map</strong><small>Explore module imports</small></span><ArrowUpRight/></button>
-        <button onClick={() => onNavigate("calls")}><GitBranch/><span><strong>Call graph</strong><small>Trace callers and callees</small></span><ArrowUpRight/></button>
-      </nav>
       <div className="report-grid">
         <article className="card report-block">
           <div className="report-block-title"><div><p><Layers3 size={17} aria-hidden />Architecture</p><h2>{repoData.architecture.pattern}</h2></div></div>

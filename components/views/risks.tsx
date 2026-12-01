@@ -52,7 +52,7 @@ export function Risks({ repoId, runId }: { repoId: string; runId: string }) {
               {sorted.length === 0 ? <p className="report-empty">{findings.length ? "No findings match this severity." : "No findings reported for this run."}</p> : sorted.map((item, index) => (
                 <details key={item.type + item.location + index} className="finding-row">
                   <summary><span className="report-severity" data-level={item.risk.toLowerCase()}>{item.risk}</span><span><strong>{item.type}</strong><code>{item.location}</code></span><ChevronDown size={17} aria-hidden /></summary>
-                  <div className="finding-evidence"><h3>Review note</h3><p>{item.advice}</p><code>{item.file_path}{item.line ? ":" + item.line : ""}</code></div>
+                  <div><p>{item.advice}</p><code>{item.file_path}{item.line ? ":" + item.line : ""}</code></div>
                 </details>
               ))}
             </article>

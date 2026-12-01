@@ -6,10 +6,9 @@ import { safeReportLink } from "./report-content";
 
 interface MarkdownRendererProps {
   content: string;
-  headingPrefix?: string;
 }
 
-export function MarkdownRenderer({ content, headingPrefix }: MarkdownRendererProps) {
+export function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const renderedElements = useMemo(() => {
     if (!content) return null;
 
@@ -64,21 +63,21 @@ export function MarkdownRenderer({ content, headingPrefix }: MarkdownRendererPro
       if (line.startsWith("# ")) {
         flushList(i);
         elements.push(
-          <h1 id={headingPrefix ? headingPrefix + i : undefined} key={`h1-${i}`} className="display text-3xl font-black mt-8 mb-4 text-ink border-b border-ink/10 pb-2">
+          <h1 key={`h1-${i}`} className="display text-3xl font-black mt-8 mb-4 text-ink border-b border-ink/10 pb-2">
             {parseInlineMarkdown(line.substring(2))}
           </h1>
         );
       } else if (line.startsWith("## ")) {
         flushList(i);
         elements.push(
-          <h2 id={headingPrefix ? headingPrefix + i : undefined} key={`h2-${i}`} className="display text-2xl font-bold mt-7 mb-3 text-ink">
+          <h2 key={`h2-${i}`} className="display text-2xl font-bold mt-7 mb-3 text-ink">
             {parseInlineMarkdown(line.substring(3))}
           </h2>
         );
       } else if (line.startsWith("### ")) {
         flushList(i);
         elements.push(
-          <h3 id={headingPrefix ? headingPrefix + i : undefined} key={`h3-${i}`} className="font-bold text-lg mt-5 mb-2 text-ink">
+          <h3 key={`h3-${i}`} className="font-bold text-lg mt-5 mb-2 text-ink">
             {parseInlineMarkdown(line.substring(4))}
           </h3>
         );
@@ -122,7 +121,7 @@ export function MarkdownRenderer({ content, headingPrefix }: MarkdownRendererPro
     flushList(lines.length);
 
     return elements;
-  }, [content, headingPrefix]);
+  }, [content]);
 
   return <div className="markdown-body reveal">{renderedElements}</div>;
 }

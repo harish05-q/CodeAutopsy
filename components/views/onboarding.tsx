@@ -45,13 +45,6 @@ export function Onboarding({ repoId, runId }: OnboardingProps) {
     return () => { active = false; };
   }, [repoId, runId]);
 
-  let insideFence = false;
-  const contents = guide.split("\n").flatMap((line, i) => {
-    if (line.trim().startsWith("```")) insideFence = !insideFence;
-    const heading = !insideFence && /^#{1,3} (.+)/.exec(line);
-    return heading ? [{ i, title: heading[1] }] : [];
-  });
-
   const toggleCheck = (index: number) => {
     setChecklist(prev => prev.map((item, idx) => idx === index ? { ...item, done: !item.done } : item));
   };
@@ -69,9 +62,9 @@ export function Onboarding({ repoId, runId }: OnboardingProps) {
       ) : errorMsg || !guide ? (
         <p className="report-empty card" role={errorMsg ? "alert" : "status"}>{errorMsg || "No guide available for this run."}</p>
       ) : (
-        <div className="guide-layout">
+        <div className="grid gap-5 xl:grid-cols-[280px_1fr]">
           {/* Checklist Sidebar */}
-          <aside className="guide-aside"><nav aria-label="Guide contents"><h2>Contents</h2>{contents.map(({i,title})=><a key={i} href={"#guide-heading-"+i}>{title}</a>)}</nav><article className="card overflow-hidden h-fit">
+          <article className="card overflow-hidden h-fit">
             <div className="border-b border-ink/10 bg-acid/55 p-5">
               <div className="flex items-center gap-2">
                 <Footprints size={18} />
@@ -105,11 +98,11 @@ export function Onboarding({ repoId, runId }: OnboardingProps) {
                 <div className="h-full bg-acid transition-all duration-300" style={{ width: `${progressPct}%` }} />
               </div>
             </div>
-          </article></aside>
+          </article>
 
           {/* Dynamic Markdown Guide content */}
           <article className="card p-6 sm:p-9 bg-white/55">
-            <MarkdownRenderer content={guide} headingPrefix="guide-heading-" />
+            <MarkdownRenderer content={guide} />
           </article>
         </div>
       )}
