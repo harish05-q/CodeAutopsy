@@ -28,9 +28,9 @@
 </p>
 
 <p>
-  <a href="https://code-autopsy-nine.vercel.app"><strong>Live Demo</strong></a> ·
+  <a href="https://code-autopsy-six.vercel.app/"><strong>Live Demo</strong></a> ·
   <a href="#-engineering-highlights"><strong>Engineering Highlights</strong></a> ·
-  <a href="#-architecture"><strong>Architecture</strong></a> ·
+  <a href="#-architecture"><img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="100%"/><strong>Architecture</strong></a> ·
   <a href="#-getting-started"><strong>Getting Started</strong></a> ·
   <a href="docs/API.md"><strong>API Docs</strong></a>
 </p>
@@ -40,7 +40,10 @@
 <br/>
 
 <p align="center">
-  <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="100%"/>
+  <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="50%"/>
+  <img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="50%"/>
+  <img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="50%"/>
+  <img src="docs/screenshots/risks.png" alt="CodeAutopsy risks" width="50%"/>
 </p>
 
 <p align="center">
