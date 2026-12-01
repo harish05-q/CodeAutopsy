@@ -6,7 +6,7 @@
 <p>Paste a public GitHub URL. Get dependency graphs, call maps, an inferred architecture, a written onboarding guide, a maintainability report, and a chat interface that answers questions with citations back to exact file/line ranges.</p>
 
 <p>
-  <a href="https://code-autopsy-nine.vercel.app"><img src="https://img.shields.io/badge/live_demo-visit_site-6E56CF?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo"/></a>
+  <a href="https://code-autopsy-six.vercel.app"><img src="https://img.shields.io/badge/live_demo-visit_site-6E56CF?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo"/></a>
 </p>
 
 <p>
@@ -30,7 +30,7 @@
 <p>
   <a href="https://code-autopsy-six.vercel.app/"><strong>Live Demo</strong></a> ·
   <a href="#-engineering-highlights"><strong>Engineering Highlights</strong></a> ·
-  <a href="#-architecture"><img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="100%"/><strong>Architecture</strong></a> ·
+  <a href="#-architecture"><img src="docs/screenshots/Architecture.png" alt="CodeAutopsy Architecture" width="50%"/><strong>Architecture</strong></a> ·
   <a href="#-getting-started"><strong>Getting Started</strong></a> ·
   <a href="docs/API.md"><strong>API Docs</strong></a>
 </p>
@@ -40,10 +40,10 @@
 <br/>
 
 <p align="center">
-  <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="50%"/>
-  <img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="50%"/>
-  <img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="50%"/>
-  <img src="docs/screenshots/risks.png" alt="CodeAutopsy risks" width="50%"/>
+  <img src="docs/screenshots/Overview.png" alt="CodeAutopsy dashboard overview" width="50%" height="50%"/>
+  <img src="docs/screenshots/Dependencies.png" alt="CodeAutopsy Dependencies" width="50%" height="50%"/>
+  <img src="docs/screenshots/Onboarding.png" alt="CodeAutopsy Onboarding" width="50%" height="50%"/>
+  <img src="docs/screenshots/risks.png" alt="CodeAutopsy risks" width="50%" height="50%"/>
 </p>
 
 <p align="center">
